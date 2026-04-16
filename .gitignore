@@ -1,0 +1,97 @@
+# ============================================================
+# .gitignore — MSP ETL Corporate SAM App
+# ============================================================
+
+# ----------------------------
+# Entorno virtual Python
+# ----------------------------
+.venv/
+venv/
+env/
+ENV/
+
+# ----------------------------
+# Credenciales y configuración local
+# ----------------------------
+.env
+.env.*
+*.secrets
+secrets.json
+credentials.json
+
+# ----------------------------
+# Datos locales generados por el pipeline
+# ----------------------------
+src/loads_local/
+src/loads/
+loads/
+
+# ----------------------------
+# Archivos de base de datos Firebird
+# ----------------------------
+*.fdb
+*.gdb
+
+# ----------------------------
+# Artefactos de Python
+# ----------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+*.pyc
+dist/
+build/
+*.egg-info/
+.eggs/
+*.egg
+MANIFEST
+
+# ----------------------------
+# Artefactos de AWS SAM
+# ----------------------------
+.aws-sam/
+samconfig.toml.bak
+packaged.yaml
+
+# ----------------------------
+# IDEs y editores
+# ----------------------------
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.swp
+*~
+
+# ----------------------------
+# Jupyter Notebooks (checkpoints)
+# ----------------------------
+.ipynb_checkpoints/
+*.ipynb
+
+# ----------------------------
+# Archivos de sistema operativo
+# ----------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ----------------------------
+# Logs y archivos temporales
+# ----------------------------
+*.log
+*.tmp
+*.bak
+*.cache
+/tmp/
+
+# ----------------------------
+# Cobertura de pruebas
+# ----------------------------
+.coverage
+htmlcov/
+.pytest_cache/
+.tox/

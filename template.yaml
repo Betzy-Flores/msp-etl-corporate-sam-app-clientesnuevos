@@ -1,0 +1,649 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  ETL ligero “raw-only”:
+    • Cada noche sobrescribes en S3 tus CSV en s3://<RawBucket>/raw/{dataset}.csv
+    • Un Glue Crawler programado recrawlea todo raw/ y actualiza las tablas en Glue
+    • Athena leerá siempre el CSV más reciente sin particiones adicionales ni lambdas
+
+Parameters:
+  RawBucketName:
+    Type: String
+    Description: Nombre del bucket S3 donde llegan los CSV raw
+    Default: appco-data-raw-bucket-prod
+
+Resources:
+
+  # 1) Glue Data Catalog – base de datos donde el crawler volcará las tablas externas
+  GlueRawDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Sub '${AWS::StackName}_appco_db'
+
+  # 2) IAM Role para que Glue pueda leer de S3 y escribir en el catálogo
+  GlueCrawlerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole
+      Policies:
+        - PolicyName: GlueS3ReadRaw
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource: !Sub 'arn:aws:s3:::${RawBucketName}'
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource: !Sub 'arn:aws:s3:::${RawBucketName}/raw/*'
+
+  # 3) Glue Crawler configurado para recrawlear TODO el raw/
+  GlueRawCrawler:
+    Type: AWS::Glue::Crawler
+    Properties:
+      Name: !Sub '${AWS::StackName}-raw-crawler'
+      Role: !GetAtt GlueCrawlerRole.Arn
+      DatabaseName: !Ref GlueRawDatabase
+      Targets:
+        S3Targets:
+          - Path: !Sub 's3://${RawBucketName}/raw/'
+      RecrawlPolicy:
+        RecrawlBehavior: CRAWL_EVERYTHING
+      SchemaChangePolicy:
+        UpdateBehavior: LOG
+        DeleteBehavior: LOG
+  
+  
+  # Movimientos de suscripciones
+  GlueMovSuscripcionesTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueRawDatabase
+      TableInput:
+        Name: movsuscripciones
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: csv
+          skip.header.line.count: "1"
+          compressionType: gzip
+        StorageDescriptor:
+          Location: !Sub 's3://${RawBucketName}/raw/MovSuscripciones/'
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          Compressed: true
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe
+            Parameters:
+              field.delim: ","
+              escape.delim: "\\"
+              quoteChar: '"'
+          Columns:
+            - Name: movto_renta_id
+              Type: bigint
+            - Name: suscripcion_id
+              Type: bigint
+            - Name: fecha_movto
+              Type: date
+            - Name: fecha_cobro
+              Type: date
+            - Name: fecha_ini
+              Type: date
+            - Name: fecha_fin
+              Type: date
+            - Name: folio_conekta
+              Type: string
+            - Name: dias_gracia
+              Type: bigint
+            - Name: tipo_movimiento
+              Type: string
+            - Name: importe
+              Type: double
+            - Name: estatus_movto
+              Type: string
+            - Name: estatus_proceso
+              Type: string
+            - Name: estatus_conciliacion
+              Type: string
+            - Name: motivo_rechazo_cobro
+              Type: string
+            - Name: movto_renta_agrupador_id
+              Type: string
+            - Name: factura_msp_folio
+              Type: string
+            - Name: descuento_especial
+              Type: bigint
+  
+  ## Clientes ##
+  GlueClientesTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueRawDatabase
+      TableInput:
+        Name: clientes
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: csv
+          skip.header.line.count: "1"
+          compressionType: gzip
+        StorageDescriptor:
+          Location: !Sub 's3://${RawBucketName}/raw/Clientes/'
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          Compressed: true
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe
+            Parameters:
+              field.delim: ","
+              escape.delim: "\\" 
+              quoteChar: '"'
+          Columns:
+            - Name: usuario_id
+              Type: bigint
+            - Name: distribuidor_id
+              Type: bigint
+            - Name: cliente
+              Type: string
+            - Name: nombre_comercial
+              Type: string
+            - Name: telefono
+              Type: string
+            - Name: email
+              Type: string
+            - Name: rfc
+              Type: string
+            - Name: codigo_postal
+              Type: string
+            - Name: contacto
+              Type: string
+            - Name: estatus_usuario
+              Type: string
+            - Name: ciudad
+              Type: string
+            - Name: estado
+              Type: string
+            - Name: giro
+              Type: string
+            - Name: ramo
+              Type: string
+            - Name: regional
+              Type: string
+            - Name: fecha_hora_creacion
+              Type: timestamp
+            - Name: pais
+              Type: string
+            - Name: descuento_especial
+              Type: bigint
+
+  ## Candados ##
+  GlueCandadosTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueRawDatabase
+      TableInput:
+        Name: candados
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: csv
+          skip.header.line.count: "1"
+          compressionType: gzip
+        StorageDescriptor:
+          Location: !Sub 's3://${RawBucketName}/raw/Candados/'
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          Compressed: true
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe
+            Parameters:
+              field.delim: ","
+              escape.delim: "\\" 
+              quoteChar: '"'
+          Columns:
+            - Name: candado_id
+              Type: bigint
+            - Name: usuario_id
+              Type: bigint
+            - Name: tipo_candado
+              Type: string
+            - Name: capacidad_max
+              Type: bigint
+            - Name: tipolicencia
+              Type: string
+            - Name: estatus_candado
+              Type: string
+            - Name: estatus_activacion
+              Type: string
+            - Name: activo
+              Type: string
+            - Name: uso_candado
+              Type: string
+            - Name: versionsysmsp
+              Type: bigint
+            - Name: es_apoyo
+              Type: string
+            - Name: fecha_hora_creacion
+              Type: timestamp
+            - Name: fecha_expiracion
+              Type: date
+
+  # Cancelaciones
+  GlueCancelacionesTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueRawDatabase
+      TableInput:
+        Name: cancelaciones
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: csv
+          skip.header.line.count: "1"
+          compressionType: gzip
+        StorageDescriptor:
+          Location: !Sub 's3://${RawBucketName}/raw/Cancelaciones/'
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          Compressed: true
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe
+            Parameters:
+              field.delim: ","
+              escape.delim: "\\"
+              quoteChar: '"'
+          Columns:
+            - Name: movto_renta_id
+              Type: bigint
+            - Name: suscripcion_id
+              Type: bigint
+            - Name: num_meses
+              Type: bigint
+            - Name: modalidad
+              Type: string
+            - Name: fecha_cancelacion
+              Type: date
+            - Name: dias_cancelada
+              Type: bigint
+            - Name: dias_vencida
+              Type: bigint
+            - Name: motivo_cancelacion_id
+              Type: double
+            - Name: motivo_cancelacion
+              Type: string
+            - Name: motivo_rechazo_cobro
+              Type: string
+            - Name: tipo_cancelacion
+              Type: string
+            - Name: importe_ult_renovacion
+              Type: double
+            - Name: importe
+              Type: double
+            - Name: candado_id
+              Type: bigint
+            - Name: nombre_usuario
+              Type: string
+            - Name: num_meses_susc
+              Type: bigint
+            - Name: nombre_distribuidor
+              Type: string
+            - Name: tipo_suscripcion
+              Type: string
+            - Name: fecha_activacion
+              Type: date
+            - Name: comentarios_cancelacion
+              Type: string
+            - Name: vencimiento
+              Type: date
+            - Name: num_meses_mov
+              Type: bigint
+            - Name: uso_solo_prueba
+              Type: string
+            - Name: usuario_id
+              Type: bigint
+            - Name: distribuidor_id
+              Type: bigint
+            - Name: observaciones
+              Type: string
+            - Name: abandono
+              Type: string
+            - Name: forma_pago
+              Type: string
+            - Name: regional
+              Type: string
+            - Name: ciudad
+              Type: string
+            - Name: estado
+              Type: string
+            - Name: anio_cancelacion
+              Type: bigint
+            - Name: mes_cancelacion
+              Type: bigint  
+            - Name: dia_cancelacion
+              Type: bigint
+            - Name: mesleyenda
+              Type: string
+            - Name: trimestre
+              Type: bigint
+            - Name: semestre
+              Type: bigint
+            - Name: antiguedad_cancelacion
+              Type: string
+
+  # Detalle de clientes en suscripción
+  GlueDetalleClienteSuscripcionesTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueRawDatabase
+      TableInput:
+        Name: detalleclientesuscripciones
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: csv
+          skip.header.line.count: "1"
+          compressionType: gzip
+        StorageDescriptor:
+          Location: !Sub 's3://${RawBucketName}/raw/DetalleClienteSuscripciones/'
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          Compressed: true
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe
+            Parameters:
+              field.delim: ","
+              escape.delim: "\\"
+              quoteChar: '"'
+          Columns:
+            - Name: usuario_id
+              Type: bigint
+            - Name: nombre
+              Type: string
+            - Name: suscripcion_id
+              Type: bigint
+            - Name: activaciones
+              Type: bigint
+            - Name: renovaciones
+              Type: bigint
+            - Name: cancelaciones
+              Type: bigint
+            - Name: incrementos
+              Type: bigint
+            - Name: reactivaciones
+              Type: bigint
+            - Name: tipo_usuario
+              Type: string
+            - Name: movto_canc_id
+              Type: double
+            - Name: fecha_cancelacion
+              Type: date
+            - Name: movto_react_id
+              Type: double
+            - Name: fecha_reactivacion
+              Type: date
+            - Name: dias_transcurridos
+              Type: double
+            - Name: fecha_cancelacion2
+              Type: date
+
+  # Movimiento de candados
+  GlueMovCandadosTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueRawDatabase
+      TableInput:
+        Name: movcandados
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: csv
+          skip.header.line.count: "1"
+          compressionType: gzip
+        StorageDescriptor:
+          Location: !Sub 's3://${RawBucketName}/raw/MovCandados/'
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          Compressed: true
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe
+            Parameters:
+              field.delim: ","
+              escape.delim: "\\"
+              quoteChar: '"'
+          Columns:
+            - Name: movto_id
+              Type: bigint
+            - Name: fecha
+              Type: string
+            - Name: tipo_mov
+              Type: string
+            - Name: tipo
+              Type: bigint
+            - Name: tipo_transaccion
+              Type: string
+            - Name: candado_id
+              Type: string
+            - Name: distribuidor_id
+              Type: bigint
+            - Name: usuario_id
+              Type: bigint
+            - Name: notas
+              Type: string
+            - Name: fecha_hora_creacion
+              Type: timestamp
+            - Name: fecha_hora_ult_modif
+              Type: timestamp
+            - Name: cancelado
+              Type: string
+
+  # Partners
+  GluePartnersTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueRawDatabase
+      TableInput:
+        Name: partners
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: csv
+          skip.header.line.count: "1"
+          compressionType: gzip
+        StorageDescriptor:
+          Location: !Sub 's3://${RawBucketName}/raw/Partners/'
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          Compressed: true
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe
+            Parameters:
+              field.delim: ","
+              escape.delim: "\\"
+              quoteChar: '"'
+          Columns:
+            - Name: distribuidor_id
+              Type: bigint
+            - Name: partner
+              Type: string
+            - Name: ciudad_partner
+              Type: string
+            - Name: estado
+              Type: string
+            - Name: regional
+              Type: string
+            - Name: alta_sac
+              Type: timestamp
+            - Name: pais
+              Type: string
+
+  # Pedidos
+  GluePedidosTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueRawDatabase
+      TableInput:
+        Name: pedidos
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: csv
+          skip.header.line.count: "1"
+          compressionType: gzip
+        StorageDescriptor:
+          Location: !Sub 's3://${RawBucketName}/raw/Pedidos/'
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          Compressed: true
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe
+            Parameters:
+              field.delim: ","
+              escape.delim: "\\"
+              quoteChar: '"'
+          Columns:
+            - Name: pedido_id
+              Type: double
+            - Name: usuario_id
+              Type: bigint
+            - Name: distrib_elaboro_id
+              Type: double
+            - Name: folio_docto_ve
+              Type: string
+            - Name: distrib_revisando_id
+              Type: double
+            - Name: estatus_pedido
+              Type: string
+            - Name: tipo_pedido
+              Type: string
+            - Name: uso_candado
+              Type: string
+            - Name: orden_compra
+              Type: string
+            - Name: fecha_hora_creacion
+              Type: timestamp
+            - Name: fecha_hora_ult_modif
+              Type: timestamp
+            - Name: descuento_especial
+              Type: bigint
+
+  # Pedidos detalle
+  GluePedidosDetalleTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueRawDatabase
+      TableInput:
+        Name: pedidosdetalle
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: csv
+          skip.header.line.count: "1"
+          compressionType: gzip
+        StorageDescriptor:
+          Location: !Sub 's3://${RawBucketName}/raw/PedidosDetalle/'
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          Compressed: true
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe
+            Parameters:
+              field.delim: ","
+              escape.delim: "\\"
+              quoteChar: '"'
+          Columns:
+            - Name: pedido_det_id
+              Type: double
+            - Name: pedido_id
+              Type: double
+            - Name: tipo_transaccion
+              Type: string
+            - Name: version_actual_alias
+              Type: string
+            - Name: version_origen_alias
+              Type: string
+            - Name: tipo_licencia_actual
+              Type: string
+            - Name: tipo_liciencia_origen
+              Type: string
+            - Name: usuarios_actuales
+              Type: double
+            - Name: usuarios_origen
+              Type: double
+            - Name: fecha_hora_creacion
+              Type: timestamp
+            - Name: fecha_hora_ult_modif
+              Type: timestamp
+
+  # Suscripciones
+  GlueSuscripcionesTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueRawDatabase
+      TableInput:
+        Name: suscripciones
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: csv
+          skip.header.line.count: "1"
+          compressionType: gzip
+        StorageDescriptor:
+          Location: !Sub 's3://${RawBucketName}/raw/Suscripciones/'
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          Compressed: true
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe
+            Parameters:
+              field.delim: ","
+              escape.delim: "\\"
+              quoteChar: '"'
+          Columns:
+            - Name: suscripcion_id
+              Type: bigint
+            - Name: usuario_id
+              Type: bigint
+            - Name: candado_id
+              Type: string
+            - Name: uso_solo_prueba
+              Type: string
+            - Name: fecha_activacion
+              Type: timestamp
+            - Name: tipo_suscripcion
+              Type: string
+            - Name: estatus_suscripcion
+              Type: string
+            - Name: porcentaje_descuento
+              Type: bigint
+            - Name: politica_aplicada
+              Type: string
+            - Name: importe_suscripcion
+              Type: double
+            - Name: forma_pago
+              Type: string
+            - Name: frecuencia
+              Type: string
+            - Name: fecha_ini
+              Type: date
+            - Name: fecha_fin
+              Type: date
+
+Outputs:
+  GlueDatabaseName:
+    Description: Nombre de la base de datos Glue donde se exponen las tablas
+    Value: !Ref GlueRawDatabase
+
+  GlueCrawlerName:
+    Description: Nombre del Glue Crawler que indexa los CSV raw
+    Value: !Ref GlueRawCrawler

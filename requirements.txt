@@ -1,0 +1,4 @@
+firebirdsql
+pandas
+pytest
+aws-sam-cli
