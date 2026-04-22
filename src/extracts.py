@@ -491,7 +491,7 @@ JOIN
 def extract_partners() -> pd.DataFrame:
     """Extrae el catálogo de distribuidores (partners) con su ubicación y regional.
 
-    La ``REGIONAL`` se obtiene mediante la misma CTE recursiva que en
+    La ``REGIONAL`` se obtiene mediante la misma CTE recursiva incluye lógica de Padres que se utiliza en
     :func:`extract_clientes_msp`: sube la jerarquía de distribuidores hasta
     el nodo raíz cuya ``REGIONAL_MATRIZ`` no sea ``'N'``.
 
