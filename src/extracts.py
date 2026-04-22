@@ -509,22 +509,24 @@ def extract_partners() -> pd.DataFrame:
 d.NOMBRE AS PARTNER,
 ciu.NOMBRE AS CIUDAD_PARTNER,
 e.NOMBRE AS ESTADO,
-CASE WHEN d.DISTRIBUIDOR_PADRE_ID IS NOT null then
+CASE WHEN d.DISTRIBUIDOR_PADRE_ID IS NOT null then 
     (SELECT FIRST 1 Nombre
     FROM (
     WITH RECURSIVE Padres AS (
-    SELECT 1 AS CONTADOR, Distribuidor_ID, Distribuidor_padre_id, REGIONAL_MATRIZ, Tipo
-    FROM Distribuidores
+    SELECT 1 AS CONTADOR, Distribuidor_ID, Distribuidor_padre_id, REGIONAL_MATRIZ, Tipo 
+    FROM Distribuidores 
     WHERE DISTRIBUIDOR_ID IN (D.distribuidor_id)
-    UNION ALL
+
+    UNION ALL 
+
     SELECT FIRST 1 Contador + 1, Dr.Distribuidor_id, Dr.Distribuidor_padre_id, Dr.REGIONAL_MATRIZ, Dr.Tipo
     FROM Distribuidores Dr
-    JOIN Padres P ON Dr.DISTRIBUIDOR_ID = P.DISTRIBUIDOR_PADRE_ID
+    JOIN Padres P ON Dr.DISTRIBUIDOR_ID = P.DISTRIBUIDOR_PADRE_ID 
     WHERE P.regional_matriz IN ('N')  and P.Tipo NOT IN ('R')
     )
     SELECT P.Contador, Ds.DISTRIBUIDOR_ID, Ds.Nombre, Ds.REGIONAL_MATRIZ, Ds.Tipo
     FROM Distribuidores Ds
-    JOIN Ds.DISTRIBUIDOR_ID  = P.DISTRIBUIDOR_ID
+    JOIN Padres P ON Ds.DISTRIBUIDOR_ID  = P.DISTRIBUIDOR_ID
     ORDER BY Contador DESC
     ) T ) ELSE '' END REGIONAL,
 d.FECHA_HORA_CREACION AS ALTA_SAC
