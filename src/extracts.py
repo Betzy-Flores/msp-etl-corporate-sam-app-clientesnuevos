@@ -473,7 +473,16 @@ def extract_mov_suscripciones() -> pd.DataFrame:
     MREN.MOTIVO_RECHAZO_COBRO,
     MREN.MOVTO_RENTA_AGRUPADOR_ID,
     MREN.FACTURA_MSP_FOLIO,
-    MREN.DESCUENTO_ESPECIAL
+    MREN.DESCUENTO_ESPECIAL,
+    -- Formas de pago:
+CASE MREN.TIPO_FORMA_PAGO
+	WHEN 'T' THEN 'Tarjeta' WHEN 'S' THEN 'Spei' WHEN 'O' THEN 'OXXO' ELSE 'No registrado' END FORMA_PAGO,
+--Referencia de pago
+MREN.REFERENCIA_PAGO,
+--Tarjeta ID de pago
+MREN.TARJETA_ID,
+-- Vigencia de pago
+MREN.VIGENCIA_REFERENCIA_PAGO 
 FROM
     MOVTOS_RENTA MREN
 JOIN

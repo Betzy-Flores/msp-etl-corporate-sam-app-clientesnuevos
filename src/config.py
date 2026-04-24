@@ -41,7 +41,7 @@ class Config:
     # --- Conexión a Firebird ---
     FIREBIRD_HOST: str = 'localhost'
     FIREBIRD_PORT: int = 3050
-    FIREBIRD_DATABASE: str = 'C:\\Firebird\\CANDADOS16ABR2026.FDB'
+    FIREBIRD_DATABASE: str = 'C:\\Firebird\\CANDADOS24ABR2026.FDB'
     FIREBIRD_USER: str = 'SYSDBA'
     FIREBIRD_PASSWORD: str = 'microsip'
     CHARSET: str = 'ISO8859_1'

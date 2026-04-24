@@ -124,6 +124,14 @@ Resources:
               Type: string
             - Name: descuento_especial
               Type: bigint
+            - Name: forma_pago
+              Type: string
+            - Name: referencia_pago
+              Type: string
+            - Name: tarjeta_id
+              Type: string
+            - Name: vigencia_referencia_pago
+              Type: date
   
   ## Clientes ##
   GlueClientesTable:
