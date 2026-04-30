@@ -486,6 +486,13 @@ def transform_pedidos_msp(pedidos_raw):
     for col in ["FECHA_HORA_CREACION","FECHA_HORA_ULT_MODIF"]:
         if col in pedidos_stage.columns:
             pedidos_stage[col] = pd.to_datetime(pedidos_stage[col], errors="coerce")
+
+     #Limpieza
+    if 'ORDEN_COMPRA' in pedidos_stage.columns:
+        pedidos_stage['ORDEN_COMPRA'] = pedidos_stage['ORDEN_COMPRA'].apply(
+            lambda x: limpiar_campo(x, "Sin registro")
+        )
+        
     return pedidos_stage
 
 # FUNCIÓN DE TRANSFORMACIÓN DE DATOS DE PEDIDOS DET MICROSIP
