@@ -41,9 +41,9 @@ class Config:
     # --- Conexión a Firebird ---
     FIREBIRD_HOST: str = 'localhost'
     FIREBIRD_PORT: int = 3050
-    FIREBIRD_DATABASE: str = 'C:\\Firebird\\CANDADOS24ABR2026.FDB'
+    FIREBIRD_DATABASE: str = 'C:\\Firebird\\CANDADOS01JUN2026.FDB'
     FIREBIRD_USER: str = 'SYSDBA'
-    FIREBIRD_PASSWORD: str = 'microsip'
+    FIREBIRD_PASSWORD: str = 'S1s#DbA0*'
     CHARSET: str = 'ISO8859_1'
 
     # --- AWS S3 ---

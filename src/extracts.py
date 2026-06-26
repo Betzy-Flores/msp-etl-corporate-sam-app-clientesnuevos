@@ -291,7 +291,7 @@ CASE c.USO
     WHEN 'N' THEN 'Tradicional'
     WHEN 'r' THEN 'Renta'
 END  USO_CANDADO,
-s.SISTEMA_ID, tcl.NOMBRE AS TIPOLICENCIA,
+s.SISTEMA_ID, s.NOMBRE AS MODULO, tcl.NOMBRE AS TIPOLICENCIA,
 tcl.NUM_USUARIOS AS NUMUSUARIOS,
 ((CASE tcl.TIPO_LICENCIA_ID
         WHEN 4 THEN Val.Valor_B
@@ -1131,3 +1131,145 @@ JOIN USUARIOS u ON (U.USUARIO_ID = C.USUARIO_ID AND C.USO IN ('N','r')) """
 
     df_mov_candados = pd.DataFrame(result, columns=column_names)
     return df_mov_candados
+
+
+def extract_clientes_nuevos_venta(
+    fecha_ini,
+    fecha_fin,
+    id_distribuidor: int,
+    obtener_arbol_completo: bool,
+    excluir_distribuidor_id: int = 7476,
+) -> pd.DataFrame:
+    """Extrae clientes nuevos en modalidad Tradicional para el periodo indicado.
+
+    Usa el procedimiento almacenado ``USUARIOS_NUEVOS_PER`` de Firebird y filtra
+    únicamente candados de propiedad (``USO = 'N'``). Excluye el distribuidor
+    raíz configurado para evitar contaminar el reporte con movimientos internos.
+
+    Args:
+        fecha_ini (date): Fecha de inicio del periodo (inclusive).
+        fecha_fin (date): Fecha de fin del periodo (inclusive).
+        id_distribuidor (int): Distribuidor a consultar. ``0`` = global (sin filtro).
+        obtener_arbol_completo (bool): Si ``True`` incluye toda la jerarquía del
+            distribuidor (flag ``'S'``), si ``False`` solo el nivel indicado (``'N'``).
+        excluir_distribuidor_id (int): ID del distribuidor a excluir (p. ej. casa
+            matriz). Por defecto ``7476``.
+
+    Returns:
+        pd.DataFrame: DataFrame con las columnas:
+
+        - ``USUARIO_ID``: Identificador del cliente nuevo.
+        - ``DISTRIBUIDOR_ID``: Distribuidor que registró la venta.
+        - ``CANDADO_ID``: Candado de propiedad asignado.
+        - ``FECHA_PROG``: Fecha de la programación del candado.
+    """
+    arbol_flag = "S" if obtener_arbol_completo else "N"
+    sql = """
+        SELECT P.USUARIO_ID, P.DISTRIBUIDOR_ID, P.CANDADO_ID, P.FECHA_PROG
+        FROM USUARIOS_NUEVOS_PER(?, ?, ?, ?) P
+        JOIN CANDADOS C ON C.CANDADO_ID = P.CANDADO_ID AND C.USO = 'N'
+        WHERE P.DISTRIBUIDOR_ID <> ?
+        ORDER BY P.USUARIO_ID, P.FECHA_PROG
+    """
+    params = (fecha_ini, fecha_fin, id_distribuidor, arbol_flag, excluir_distribuidor_id)
+
+    db = FirebirdDB()
+    db.connect()
+    result, column_names = db.execute_query_ntb_params(sql, params)
+    db.close()
+
+    if result is None:
+        return pd.DataFrame(columns=["USUARIO_ID", "DISTRIBUIDOR_ID", "CANDADO_ID", "FECHA_PROG"])
+    return pd.DataFrame(result, columns=column_names)
+
+
+def extract_clientes_nuevos_renta(
+    fecha_ini,
+    fecha_fin,
+    id_distribuidor: int,
+    obtener_arbol_completo: bool,
+    excluir_distribuidor_id: int = 7476,
+) -> pd.DataFrame:
+    """Extrae clientes nuevos en modalidad Suscripción para el periodo indicado.
+
+    Identifica el primer cobro completado (``ESTATUS_MOVTO='A'``,
+    ``ESTATUS_PROCESO='A'``, con folio de factura) de cada suscripción,
+    asegurando que no existan pagos previos para la misma suscripción mediante
+    una subconsulta ``NOT EXISTS``. Solo incluye candados de renta (``USO='r'``).
+
+    Args:
+        fecha_ini (date): Fecha de inicio del rango (``FECHA_COBRO BETWEEN``).
+        fecha_fin (date): Fecha de fin del rango (``FECHA_COBRO BETWEEN``).
+        id_distribuidor (int): Distribuidor a consultar. ``0`` = global (sin filtro).
+        obtener_arbol_completo (bool): Si ``True`` usa ``GET_ARBOL_DISTRIB`` para
+            incluir la jerarquía completa del distribuidor.
+        excluir_distribuidor_id (int): ID del distribuidor a excluir. Por defecto ``7476``.
+
+    Returns:
+        pd.DataFrame: DataFrame con las columnas:
+
+        - ``MOVTO_RENTA_ID``: ID del movimiento de activación.
+        - ``SUSCRIPCION_ID``: ID de la suscripción.
+        - ``FECHA_COBRO``: Fecha efectiva del primer cobro.
+        - ``USUARIO_ID``: Identificador del cliente.
+        - ``CANDADO_ID``: Candado de renta asociado.
+        - ``MOVTO_ID``: ID del movimiento de candado relacionado.
+        - ``DISTRIBUIDOR_ID``: Distribuidor que registró la activación.
+        - ``FECHA_HORA_CREACION``: Timestamp de creación del movimiento de candado.
+    """
+    if not id_distribuidor:
+        distrib_filter = ""
+        extra_params: tuple = ()
+    elif obtener_arbol_completo:
+        distrib_filter = "AND M.DISTRIBUIDOR_ID IN (SELECT DISTRIBUIDOR_ID FROM GET_ARBOL_DISTRIB(?, 'R', 'S'))"
+        extra_params = (id_distribuidor,)
+    else:
+        distrib_filter = "AND M.DISTRIBUIDOR_ID = ?"
+        extra_params = (id_distribuidor,)
+
+    sql = f"""
+        SELECT
+            MR.MOVTO_RENTA_ID,
+            MR.SUSCRIPCION_ID,
+            MR.FECHA_COBRO,
+            S.USUARIO_ID,
+            S.CANDADO_ID,
+            MR.MOVTO_ID,
+            M.DISTRIBUIDOR_ID,
+            M.FECHA_HORA_CREACION
+        FROM MOVTOS_RENTA MR
+        JOIN SUSCRIPCIONES S ON S.SUSCRIPCION_ID = MR.SUSCRIPCION_ID
+        JOIN MOVTOS M ON M.MOVTO_ID = MR.MOVTO_ID
+        JOIN CANDADOS C ON C.CANDADO_ID = S.CANDADO_ID AND C.USO = 'r'
+        WHERE MR.FECHA_COBRO BETWEEN ? AND ?
+          AND MR.ESTATUS_MOVTO = 'A'
+          AND MR.ESTATUS_PROCESO = 'A'
+          AND MR.FACTURA_MSP_FOLIO IS NOT NULL
+          AND MR.MOVTO_ID IS NOT NULL
+          AND M.DISTRIBUIDOR_ID <> ?
+          {distrib_filter}
+          AND NOT EXISTS (
+                SELECT 1
+                FROM MOVTOS_RENTA X
+                WHERE X.SUSCRIPCION_ID = MR.SUSCRIPCION_ID
+                  AND X.IMPORTE > 0
+                  AND X.ESTATUS_MOVTO = 'A'
+                  AND X.ESTATUS_PROCESO = 'A'
+                  AND (X.FACTURA_MSP_FOLIO IS NOT NULL OR X.MOVTO_RENTA_AGRUPADOR_ID IS NOT NULL)
+                  AND X.FECHA <= MR.FECHA
+                  AND X.MOVTO_RENTA_ID <> MR.MOVTO_RENTA_ID
+          )
+    """
+    params = (fecha_ini, fecha_fin, excluir_distribuidor_id) + extra_params
+
+    db = FirebirdDB()
+    db.connect()
+    result, column_names = db.execute_query_ntb_params(sql, params)
+    db.close()
+
+    if result is None:
+        return pd.DataFrame(columns=[
+            "MOVTO_RENTA_ID", "SUSCRIPCION_ID", "FECHA_COBRO", "USUARIO_ID",
+            "CANDADO_ID", "MOVTO_ID", "DISTRIBUIDOR_ID", "FECHA_HORA_CREACION",
+        ])
+    return pd.DataFrame(result, columns=column_names)

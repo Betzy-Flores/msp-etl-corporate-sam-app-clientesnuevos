@@ -36,6 +36,7 @@ import os
 import argparse
 import pandas as pd
 from pandas.tseries.offsets import MonthEnd
+from datetime import datetime
 
 import extracts
 import transformations
@@ -123,6 +124,206 @@ def local_path_for_month(local_dir: str, ms: pd.Timestamp) -> str:
     """
     return os.path.join(local_dir, f"year={ms.year}", f"month={ms.month:02d}", "desempeno.csv.gz")
 
+def cn_local_path_for_month(local_dir: str, ms: pd.Timestamp) -> str:
+    """Construye la ruta local para la partición mensual de Clientes Nuevos.
+
+    Refleja la misma estructura de particionamiento Hive que
+    :func:`local_path_for_month` pero con el nombre de archivo y dataset
+    correspondiente a Clientes Nuevos.
+
+    Args:
+        local_dir (str): Directorio base para las particiones locales.
+        ms (pd.Timestamp): Fecha que representa el inicio del mes.
+
+    Returns:
+        str: Ruta de archivo local para la partición mensual.
+    """
+    return os.path.join(
+        local_dir,
+        f"year={ms.year}",
+        f"month={ms.month:02d}",
+        "ClientesNuevos.csv.gz"
+    )
+
+
+def cn_s3_key_for_month(prefix: str, ms: pd.Timestamp) -> str:
+    """Construye la clave S3 para la partición mensual de Clientes Nuevos.
+
+    El patrón es compatible con Hive/Glue y consistente con
+    :func:`s3_key_for_month` de DesempenoMercadoNuevo.
+
+    Args:
+        prefix (str): Prefijo base en S3 (p. ej. ``"raw/ClientesNuevos"``).
+        ms (pd.Timestamp): Fecha que representa el inicio del mes.
+
+    Returns:
+        str: Clave S3 completa para el archivo de esa partición mensual.
+    """
+    return (
+        f"{prefix.rstrip('/')}/"
+        f"year={ms.year}/"
+        f"month={ms.month:02d}/"
+        "ClientesNuevos.csv.gz"
+    )
+
+
+def run_clientes_nuevos(args) -> None:
+    """Ejecuta el ETL de Clientes Nuevos para el periodo y distribuidor indicados.
+
+    Extrae los candidatos nuevos en Tradicional y Suscripción, reutiliza los
+    stages base (clientes, valor_modulo, modulos_renta, suscripciones,
+    movimientos, partners) y aplica la transformación completa de clasificación.
+    El resultado se carga con la clave ``raw/ClientesNuevos/ClientesNuevos.csv``.
+
+    Args:
+        args (argparse.Namespace): Argumentos de línea de comandos. Los campos
+            relevantes son:
+
+            - ``cn_start`` (str): Fecha de inicio ``YYYY-MM-DD``.
+            - ``cn_end`` (str): Fecha de fin ``YYYY-MM-DD``.
+            - ``cn_distribuidor`` (int): ID del distribuidor (``0`` = global).
+            - ``cn_arbol_completo`` (bool): Si ``True`` incluye la jerarquía completa.
+            - ``cn_excluir_distribuidor`` (int): ID a excluir (default ``7476``).
+    """
+
+    # Validación de fechas
+    if not args.cn_start or not args.cn_end:
+        print("❗ Debes indicar --cn-start y --cn-end")
+        return
+
+    # Validación de salida
+    if args.cn_output == "s3":
+        if not args.cn_bucket or not args.cn_prefix:
+            print("❗ Modo S3 requiere --cn-bucket y --cn-prefix")
+            return
+
+    elif args.cn_output == "local":
+        if not args.cn_local_dir:
+            print("❗ Modo local requiere --cn-local-dir")
+            return
+
+    else:
+        print("❗ --cn-output debe ser 's3' o 'local'")
+        return
+
+    fecha_ini = datetime.strptime(args.cn_start, "%Y-%m-%d").date()
+    fecha_fin = datetime.strptime(args.cn_end, "%Y-%m-%d").date()
+    id_distribuidor = args.cn_distribuidor or 0
+    obtener_arbol = args.cn_arbol_completo
+    excluir_id = args.cn_excluir_distribuidor or 7476
+
+    print(
+        f"Extrayendo clientes nuevos: {fecha_ini} → {fecha_fin} "
+        f"| dist={id_distribuidor} | arbol={obtener_arbol}"
+    )
+
+    # Extracciones específicas de Clientes Nuevos
+    df_venta_raw = extracts.extract_clientes_nuevos_venta(
+        fecha_ini, fecha_fin, id_distribuidor, obtener_arbol, excluir_id
+    )
+
+    df_renta_raw = extracts.extract_clientes_nuevos_renta(
+        fecha_ini, fecha_fin, id_distribuidor, obtener_arbol, excluir_id
+    )
+
+    # Stages reutilizables
+    clientes_stage = transformations.transform_clientes_msp(
+        extracts.extract_clientes_msp()
+    )
+
+    valor_mod_stage = transformations.transform_valor_mod_msp(
+        extracts.extract_valor_modulo_msp()
+    )
+
+    modulos_renta_stage = transformations.transform_mods_suscripciones_msp(
+        extracts.extract_modulos_suscripciones()
+    )
+
+    suscripciones_stage = transformations.transform_suscripciones_msp(
+        extracts.extract_suscripciones()
+    )
+
+    movtos_renta_stage = transformations.transform_movs_suscripciones_msp(
+        extracts.extract_mov_suscripciones()
+    )
+
+    partners_stage = transformations.transform_partners_msp(
+        extracts.extract_partners()
+    )
+
+    # Transformación
+    df_clientes_nuevos = transformations.transform_clientes_nuevos(
+        df_venta_raw=df_venta_raw,
+        df_renta_raw=df_renta_raw,
+        clientes_stage=clientes_stage,
+        valor_mod_stage=valor_mod_stage,
+        modulos_renta_stage=modulos_renta_stage,
+        suscripciones_stage=suscripciones_stage,
+        movtos_renta_stage=movtos_renta_stage,
+        partners_stage=partners_stage,
+        fecha_ini=fecha_ini,
+    )
+
+    # Enriquecimiento de clientes nuevos
+    df_enriq_clientes_nuevos = transformations.clientes_nuevos_enriquecido(
+        df_clientes_nuevos=df_clientes_nuevos,
+        suscripciones_stage=suscripciones_stage,
+        movtos_renta_stage=movtos_renta_stage,
+        fecha_ini=fecha_ini,
+        fecha_fin=fecha_fin,
+    )
+
+    # =====================================================
+    # PARTICIONADO Y CARGA
+    # =====================================================
+
+    df_enriq_clientes_nuevos["Fecha"] = pd.to_datetime(
+        df_enriq_clientes_nuevos["Fecha"],
+        errors="coerce"
+    )
+
+    df_enriq_clientes_nuevos = df_enriq_clientes_nuevos.dropna(
+        subset=["Fecha"]
+    )
+
+    if df_enriq_clientes_nuevos.empty:
+        print("Sin datos de Clientes Nuevos para el periodo indicado.")
+        return
+
+    meses_unicos = sorted(
+        df_enriq_clientes_nuevos["Fecha"]
+        .dt.to_period("M")
+        .unique()
+    )
+
+    s3 = (
+        load.get_s3_client(region_name=AWS_REGION)
+        if args.cn_output == "s3"
+        else None
+    )
+
+    total_escritos = 0
+    for periodo in meses_unicos:
+        ms = periodo.to_timestamp()
+
+        df_mes = df_enriq_clientes_nuevos[
+            df_enriq_clientes_nuevos["Fecha"].dt.to_period("M") == periodo
+        ]
+
+        if args.cn_output == "local":
+            path = cn_local_path_for_month(args.cn_local_dir, ms)
+            load.save_df_csv_gz_local(df_mes, path)
+        else:
+            key = cn_s3_key_for_month(args.cn_prefix, ms)
+            load.upload_df_as_csv_gz(s3, df_mes, args.cn_bucket, key)
+
+        total_escritos += 1
+
+    destino = "S3" if args.cn_output == "s3" else "LOCAL"
+    print(
+        f"✔ Clientes Nuevos ({destino}): "
+        f"particiones escritas {total_escritos}/{len(meses_unicos)}"
+    )
 
 def run_desempeno_mercado_nuevo(args) -> None:
     """Ejecuta el ETL del dataset ``DesempenoMercadoNuevo`` particionado por mes.
@@ -295,6 +496,62 @@ def main() -> None:
         help="Nombre del Glue Crawler. Por defecto usa Config.GLUE_CRAWLER_NAME"
     )
 
+    # --- Parámetros del dataset ClientesNuevos ---
+    parser.add_argument(
+        "--cn-start",
+        type=str,
+        help="Fecha de inicio del reporte de Clientes Nuevos (YYYY-MM-DD)"
+    )
+    parser.add_argument(
+        "--cn-end",
+        type=str,
+        help="Fecha de fin del reporte de Clientes Nuevos (YYYY-MM-DD)"
+    )
+    parser.add_argument(
+        "--cn-distribuidor",
+        type=int,
+        default=0,
+        help="ID del distribuidor para Clientes Nuevos (0 = global, sin filtro)"
+    )
+    parser.add_argument(
+        "--cn-arbol-completo",
+        action="store_true",
+        help="Incluir árbol completo del distribuidor en Clientes Nuevos"
+    )
+    parser.add_argument(
+        "--cn-excluir-distribuidor",
+        type=int,
+        default=7476,
+        help="ID del distribuidor a excluir en Clientes Nuevos (default: 7476)"
+    )
+
+    parser.add_argument(
+        "--cn-output",
+        type=str,
+        choices=["s3", "local"],
+        default="local",
+        help="Destino de salida de Clientes Nuevos: 's3' o 'local'"
+    )
+    parser.add_argument(
+        "--cn-bucket",
+        type=str,
+        help="Bucket S3 para Clientes Nuevos"
+    )
+
+    parser.add_argument(
+        "--cn-prefix",
+        type=str,
+        default="raw/ClientesNuevos",
+        help="Prefijo S3 para Clientes Nuevos"
+    )
+
+    parser.add_argument(
+        "--cn-local-dir",
+        type=str,
+        default="loads_local/ClientesNuevos",
+        help="Directorio local para exportar Clientes Nuevos"
+    )
+
     # --- Parámetros del dataset DesempenoMercadoNuevo ---
     parser.add_argument(
         "--dmn-start",
@@ -381,6 +638,12 @@ def main() -> None:
         key = f"raw/{name}/{name}.csv"
         load.export_data(df_stage, key)
     print("✔ ETL datasets base completado.")
+
+    # Ejecutar el dataset especial ClientesNuevos si fue solicitado
+    if selected and "ClientesNuevos" in selected:
+        print("Iniciando ETL de Clientes Nuevos…")
+        run_clientes_nuevos(args)
+        print("✔ ETL Clientes Nuevos completado.")
 
     # Ejecutar el dataset especial DesempenoMercadoNuevo si fue solicitado
     if selected and "DesempenoMercadoNuevo" in selected:

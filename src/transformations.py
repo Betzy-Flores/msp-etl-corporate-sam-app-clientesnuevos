@@ -1527,3 +1527,852 @@ class PersDesempenoDistribuidores:
                 df_final[col] = df_final[col].apply(limpiar_campo)
 
         return df_final
+    
+
+
+# ---------------------------------------------------------------------------
+# CLIENTES NUEVOS
+# ---------------------------------------------------------------------------
+
+def normaliza_nombre(nombre) -> str:
+    """Normaliza un nombre para búsqueda de historial sin duplicar clientes.
+
+    Elimina tildes, sufijos de razón social (S.A., de R.L., C.V.) y caracteres
+    especiales. Convierte a mayúsculas y colapsa espacios múltiples.
+
+    Args:
+        nombre: Valor de entrada. Si es ``NaN`` devuelve cadena vacía.
+
+    Returns:
+        str: Nombre normalizado en mayúsculas, sin acentos ni sufijos legales.
+    """
+    if pd.isna(nombre):
+        return ""
+    x = str(nombre).upper().strip()
+    x = "".join(c for c in unicodedata.normalize("NFKD", x) if not unicodedata.combining(c))
+    x = re.sub(r"\bS\.?\s*A\.?\b", "", x)
+    x = re.sub(r"\bDE\b", "", x)
+    x = re.sub(r"\bR\.?\s*L\.?\b", "", x)
+    x = re.sub(r"\bC\.?\s*V\.?\b", "", x)
+    x = re.sub(r"[^A-Z0-9 ]+", " ", x)
+    x = re.sub(r"\s+", " ", x).strip()
+    return x
+
+
+def _filtrar_renta_por_novedad(
+    df_renta_raw: pd.DataFrame,
+    suscripciones_stage: pd.DataFrame,
+    movtos_renta_stage: pd.DataFrame,
+    fecha_ini,
+) -> pd.DataFrame:
+    """Descarta usuarios de renta que tienen renovaciones previas al periodo.
+
+    Versión vectorizada de la lógica ``es_usuario_nuevo`` del notebook.
+    Un usuario se considera existente si alguna de sus suscripciones de tipo
+    ``'Módulos'`` tiene un movimiento ``'Renovación'`` con ``FECHA_COBRO``
+    anterior a ``fecha_ini``.
+
+    Args:
+        df_renta_raw (pd.DataFrame): Salida de
+            :func:`~extracts.extract_clientes_nuevos_renta`.
+        suscripciones_stage (pd.DataFrame): Stage de suscripciones con columnas
+            ``SUSCRIPCION_ID``, ``USUARIO_ID``, ``TIPO_SUSCRIPCION``.
+        movtos_renta_stage (pd.DataFrame): Stage de movimientos de renta con
+            columnas ``SUSCRIPCION_ID``, ``TIPO_MOVIMIENTO``, ``FECHA_COBRO``.
+        fecha_ini: Fecha de inicio del periodo. Los movimientos anteriores a
+            esta fecha se consideran historial previo.
+
+    Returns:
+        pd.DataFrame: Subconjunto de ``df_renta_raw`` con usuarios verdaderamente
+            nuevos en suscripción.
+    """
+    if df_renta_raw.empty:
+        return df_renta_raw.copy()
+
+    suscs_modulos = suscripciones_stage[
+        suscripciones_stage['TIPO_SUSCRIPCION'].astype(str) == 'Módulos'
+    ][['SUSCRIPCION_ID', 'USUARIO_ID']].drop_duplicates()
+
+    fecha_ini_dt = pd.to_datetime(fecha_ini)
+    fechas_cobro = pd.to_datetime(movtos_renta_stage['FECHA_COBRO'], errors='coerce')
+
+    renovaciones_previas = movtos_renta_stage.loc[
+        (movtos_renta_stage['TIPO_MOVIMIENTO'].astype(str) == 'Renovación') &
+        (fechas_cobro < fecha_ini_dt),
+        ['SUSCRIPCION_ID']
+    ].drop_duplicates()
+
+    suscs_con_historial = suscs_modulos.merge(renovaciones_previas, on='SUSCRIPCION_ID', how='inner')
+    usuarios_existentes = set(suscs_con_historial['USUARIO_ID'].unique())
+
+    return df_renta_raw[~df_renta_raw['USUARIO_ID'].isin(usuarios_existentes)].copy()
+
+
+def _clasificar_modalidades(
+    df_venta_raw: pd.DataFrame,
+    df_renta_raw: pd.DataFrame,
+) -> pd.DataFrame:
+    """Unifica los datasets de venta y renta y asigna la modalidad a cada usuario.
+
+    Los usuarios que aparecen en ambos datasets reciben modalidad ``'Mixto'``.
+    Los de solo venta reciben ``'Tradicional'`` y los de solo renta ``'Suscripción'``.
+    Para usuarios ``'Mixto'`` se usa la fecha de la venta (``FECHA_PROG``).
+
+    Args:
+        df_venta_raw (pd.DataFrame): Salida de
+            :func:`~extracts.extract_clientes_nuevos_venta`.
+        df_renta_raw (pd.DataFrame): Salida filtrada de
+            :func:`_filtrar_renta_por_novedad`.
+
+    Returns:
+        pd.DataFrame: DataFrame con columnas ``USUARIO_ID``, ``DISTRIBUIDOR_ID``,
+            ``FECHA``, ``MODALIDAD``. Una fila por usuario.
+    """
+    ids_venta = set(df_venta_raw['USUARIO_ID'].unique()) if not df_venta_raw.empty else set()
+    ids_renta = set(df_renta_raw['USUARIO_ID'].unique()) if not df_renta_raw.empty else set()
+    mixtos = ids_venta & ids_renta
+
+    dfs = []
+
+    if not df_venta_raw.empty:
+        venta = df_venta_raw.drop_duplicates('USUARIO_ID').copy()
+        venta = venta.rename(columns={'FECHA_PROG': 'FECHA'})
+        venta['MODALIDAD'] = venta['USUARIO_ID'].map(
+            lambda uid: 'Mixto' if uid in mixtos else 'Tradicional'
+        )
+        dfs.append(venta[['USUARIO_ID', 'DISTRIBUIDOR_ID', 'FECHA', 'MODALIDAD']])
+
+    if not df_renta_raw.empty:
+        renta = df_renta_raw[
+            ~df_renta_raw['USUARIO_ID'].isin(ids_venta)
+        ].drop_duplicates('USUARIO_ID').copy()
+        renta = renta.rename(columns={'FECHA_COBRO': 'FECHA'})
+        renta['MODALIDAD'] = 'Suscripción'
+        dfs.append(renta[['USUARIO_ID', 'DISTRIBUIDOR_ID', 'FECHA', 'MODALIDAD']])
+
+    if not dfs:
+        return pd.DataFrame(columns=['USUARIO_ID', 'DISTRIBUIDOR_ID', 'FECHA', 'MODALIDAD'])
+
+    return pd.concat(dfs, ignore_index=True)
+
+
+def _buscar_historial_nombre(
+    df_candidatos: pd.DataFrame,
+    clientes_stage: pd.DataFrame,
+) -> pd.DataFrame:
+    """Verifica si el nombre del candidato ya existe en el historial de clientes.
+
+    Normaliza los nombres con :func:`normaliza_nombre` y cuenta cuántas veces
+    aparece ese nombre en ``clientes_stage``. Si el conteo es ``>= 2`` significa
+    que el nombre ya existía antes (el propio cliente más al menos otro registro),
+    por lo que se marca como ``existe_en_hist = True``.
+
+    Args:
+        df_candidatos (pd.DataFrame): DataFrame con al menos ``USUARIO_ID``.
+        clientes_stage (pd.DataFrame): Stage de clientes con columnas
+            ``USUARIO_ID``, ``CLIENTE``.
+
+    Returns:
+        pd.DataFrame: ``df_candidatos`` con la columna ``existe_en_hist`` (bool)
+            añadida.
+    """
+    df = df_candidatos.copy()
+
+    nombre_map = clientes_stage.drop_duplicates('USUARIO_ID').set_index('USUARIO_ID')['CLIENTE'].to_dict()
+    df['_nombre_cand'] = df['USUARIO_ID'].map(nombre_map)
+    df['_k'] = df['_nombre_cand'].map(normaliza_nombre)
+
+    hist = clientes_stage.copy()
+    hist['_k'] = hist['CLIENTE'].map(normaliza_nombre)
+
+    hist_counts = (
+        hist[hist['_k'] != '']
+        .groupby('_k')
+        .size()
+        .reset_index(name='_conteo')
+    )
+
+    df = df.merge(hist_counts, on='_k', how='left')
+    df['_conteo'] = df['_conteo'].fillna(0).astype(int)
+    df['existe_en_hist'] = df['_conteo'] >= 2
+
+    return df.drop(columns=['_k', '_nombre_cand', '_conteo'])
+
+
+def _calcular_licenciamiento(
+    df_candidatos: pd.DataFrame,
+    valor_mod_stage: pd.DataFrame,
+    modulos_renta_stage: pd.DataFrame,
+) -> pd.DataFrame:
+    """Añade columnas de licenciamiento tradicional y de suscripción al DataFrame.
+
+    Usa ``valor_mod_stage`` para el licenciamiento tradicional y
+    ``modulos_renta_stage`` (movimiento más reciente por suscripción) para
+    el licenciamiento de renta.
+
+    Args:
+        df_candidatos (pd.DataFrame): Candidatos con al menos ``USUARIO_ID``.
+        valor_mod_stage (pd.DataFrame): Stage de valor de módulo con columnas
+            ``USUARIO_ID``, ``CANDADO_ID``, ``USO_CANDADO``, ``SISTEMA_ID``,
+            ``NUMUSUARIOS``.
+        modulos_renta_stage (pd.DataFrame): Stage de módulos de suscripción con
+            columnas ``USUARIO_ID``, ``SUSCRIPCION_ID``, ``MOVTO_RENTA_ID``,
+            ``MODULO``, ``NUM_USUARIOS``.
+
+    Returns:
+        pd.DataFrame: ``df_candidatos`` enriquecido con las columnas:
+            ``Num_usuarios_trad``, ``Cantidad_modulos_trad``, ``Candados``
+            (tradicional) y ``Num_usuarios_renta``, ``Cantidad_modulos_renta``,
+            ``Suscripciones``, ``LISTA_MODULOS_R``, ``LISTA_MODULOS_T`` (renta).
+    """
+    df = df_candidatos.copy()
+    usuario_ids = set(df['USUARIO_ID'].unique())
+
+    # --- Tradicional ---
+    df_trad = valor_mod_stage[
+        (valor_mod_stage['USUARIO_ID'].isin(usuario_ids)) &
+        (valor_mod_stage['USO_CANDADO'].astype(str) == 'Tradicional')
+    ].copy()
+
+    resumen_trad = (
+        df_trad
+        .groupby('USUARIO_ID')
+        .agg(
+            Num_usuarios_trad=('NUMUSUARIOS', 'sum'),
+            Cantidad_modulos_trad=('SISTEMA_ID', 'nunique'),
+            Candados=('CANDADO_ID', 'nunique'),
+        )
+        .reset_index()
+    )
+
+    # --- Suscripción (movimiento más reciente por suscripción) ---
+    df_renta_mods = modulos_renta_stage[
+        modulos_renta_stage['USUARIO_ID'].isin(usuario_ids)
+    ].copy()
+
+    if not df_renta_mods.empty and 'MOVTO_RENTA_ID' in df_renta_mods.columns:
+        movto_max = (
+            df_renta_mods
+            .groupby(['SUSCRIPCION_ID', 'USUARIO_ID'])['MOVTO_RENTA_ID']
+            .max()
+            .reset_index()
+        )
+        df_renta_reciente = df_renta_mods[
+            df_renta_mods['MOVTO_RENTA_ID'].isin(movto_max['MOVTO_RENTA_ID'])
+        ]
+    else:
+        df_renta_reciente = df_renta_mods
+
+    resumen_renta = (
+        df_renta_reciente
+        .groupby('USUARIO_ID')
+        .agg(
+            Num_usuarios_renta=('NUM_USUARIOS', 'sum'),
+            Cantidad_modulos_renta=('MODULO', 'count'),
+            Suscripciones=('SUSCRIPCION_ID', 'nunique'),
+        )
+        .reset_index()
+    )
+
+    df = df.merge(resumen_trad, on='USUARIO_ID', how='left')
+    df = df.merge(resumen_renta, on='USUARIO_ID', how='left')
+
+    cols_num = [
+        'Num_usuarios_trad', 'Cantidad_modulos_trad', 'Candados',
+        'Num_usuarios_renta', 'Cantidad_modulos_renta', 'Suscripciones',
+    ]
+    df[cols_num] = df[cols_num].fillna(0).astype('int64')
+
+    # Listas de módulos para análisis
+    if not df_renta_reciente.empty:
+        lista_r = (
+            df_renta_reciente
+            .groupby('USUARIO_ID')['MODULO']
+            .apply(lambda x: ' '.join(x.dropna().astype(str).unique()))
+            .reset_index()
+            .rename(columns={'MODULO': 'LISTA_MODULOS_R'})
+        )
+        df = df.merge(lista_r, on='USUARIO_ID', how='left')
+    else:
+        df['LISTA_MODULOS_R'] = ''
+
+    if not df_trad.empty:
+        lista_t = (
+            df_trad
+            .groupby('USUARIO_ID')['MODULO']
+            .apply(lambda x: ' '.join(x.dropna().astype(str).unique()))
+            .reset_index()
+            .rename(columns={'MODULO': 'LISTA_MODULOS_T'})
+        )
+        df = df.merge(lista_t, on='USUARIO_ID', how='left')
+    else:
+        df['LISTA_MODULOS_T'] = ''
+
+    df['LISTA_MODULOS_R'] = df['LISTA_MODULOS_R'].fillna('')
+    df['LISTA_MODULOS_T'] = df['LISTA_MODULOS_T'].fillna('')
+
+    return df
+
+
+def _clasificar_tipo_cliente(df: pd.DataFrame) -> pd.DataFrame:
+    """Aplica la máscara de negocio para clasificar clientes como Nuevo o Existente.
+
+    Un cliente es **Nuevo** si:
+
+    * No tiene historial de nombre previo (``existe_en_hist = False``).
+    * **Y** cumple con el perfil de licenciamiento esperado para su modalidad:
+
+      - ``'Suscripción'``: no tiene candados tradicionales (``Candados == 0``)
+        y sí tiene suscripciones (``Suscripciones != 0``).
+      - ``'Tradicional'``: tiene al menos un candado (``Candados != 0``)
+        y no tiene suscripciones (``Suscripciones == 0``).
+
+    Los usuarios ``'Mixto'`` son considerados Existentes por tener historial
+    en ambas modalidades simultáneamente.
+
+    Args:
+        df (pd.DataFrame): DataFrame con columnas ``existe_en_hist``,
+            ``MODALIDAD``, ``Candados``, ``Suscripciones``.
+
+    Returns:
+        pd.DataFrame: Mismo DataFrame con la columna ``Tipo_Cliente`` añadida
+            (``'Nuevo'`` | ``'Existente'``).
+    """
+    df = df.copy()
+
+    mask_nuevo = (
+        (~df['existe_en_hist']) &
+        (
+            (
+                (df['MODALIDAD'] == 'Suscripción') &
+                (df['Candados'] == 0) &
+                (df['Suscripciones'] != 0)
+            )
+            |
+            (
+                (df['MODALIDAD'] == 'Tradicional') &
+                (df['Candados'] != 0) &
+                (df['Suscripciones'] == 0)
+            )
+        )
+    )
+
+    df['Tipo_Cliente'] = np.where(mask_nuevo, 'Nuevo', 'Existente')
+    return df
+
+
+def _enriquecer_info_cliente(
+    df_nuevos: pd.DataFrame,
+    clientes_stage: pd.DataFrame,
+    partners_stage: pd.DataFrame,
+) -> pd.DataFrame:
+    """Añade datos demográficos del cliente y del partner desde los stages existentes.
+
+    Realiza un ``LEFT JOIN`` por ``USUARIO_ID`` con ``clientes_stage`` para obtener
+    nombre, giro, email, teléfono y ciudad; y un ``LEFT JOIN`` por ``DISTRIBUIDOR_ID``
+    con ``partners_stage`` para obtener el nombre del partner y la zona/regional.
+
+    Args:
+        df_nuevos (pd.DataFrame): Clientes clasificados como Nuevo con al menos
+            ``USUARIO_ID`` y ``DISTRIBUIDOR_ID``.
+        clientes_stage (pd.DataFrame): Stage de clientes con columnas de datos
+            demográficos.
+        partners_stage (pd.DataFrame): Stage de distribuidores con columnas
+            ``DISTRIBUIDOR_ID``, ``PARTNER``, ``REGIONAL``.
+
+    Returns:
+        pd.DataFrame: ``df_nuevos`` con las columnas demográficas añadidas.
+    """
+    cols_cliente = [
+        'USUARIO_ID', 'CLIENTE','RFC','RAMO', 'GIRO', 'CIUDAD',
+    ]
+    available = [c for c in cols_cliente if c in clientes_stage.columns]
+    df = df_nuevos.merge(
+        clientes_stage[available].drop_duplicates('USUARIO_ID'),
+        on='USUARIO_ID',
+        how='left',
+    )
+
+    cols_partner = ['DISTRIBUIDOR_ID', 'PARTNER', 'REGIONAL']
+    available_p = [c for c in cols_partner if c in partners_stage.columns]
+    df = df.merge(
+        partners_stage[available_p],
+        on='DISTRIBUIDOR_ID',
+        how='left',
+    )
+
+    return df
+
+
+def _calcular_valor_cliente(
+    df_nuevos: pd.DataFrame,
+    valor_mod_stage: pd.DataFrame,
+    modulos_renta_stage: pd.DataFrame,
+) -> pd.DataFrame:
+    """Calcula el valor económico de cada cliente nuevo usando datos de los stages.
+
+    El valor total es la suma de:
+
+    * **Tradicional**: ``ValorModulo`` de ``valor_mod_stage`` filtrado por
+      ``USO_CANDADO == 'Tradicional'``.
+    * **Suscripción**: ``IMPORTE_UNITARIO`` del movimiento de renta más reciente
+      por suscripción en ``modulos_renta_stage``.
+
+    Args:
+        df_nuevos (pd.DataFrame): Clientes nuevos con al menos ``USUARIO_ID``.
+        valor_mod_stage (pd.DataFrame): Stage de valor de módulo.
+        modulos_renta_stage (pd.DataFrame): Stage de módulos de suscripción.
+
+    Returns:
+        pd.DataFrame: ``df_nuevos`` con la columna ``Valor`` (float) añadida.
+    """
+    df = df_nuevos.copy()
+    usuario_ids = set(df['USUARIO_ID'].unique())
+
+    valor_trad = (
+        valor_mod_stage[
+            (valor_mod_stage['USUARIO_ID'].isin(usuario_ids)) &
+            (valor_mod_stage['USO_CANDADO'].astype(str) == 'Tradicional')
+        ]
+        .groupby('USUARIO_ID')['VALORMODULO']
+        .sum()
+        .reset_index()
+        .rename(columns={'VALORMODULO': '_v_trad'})
+    )
+
+    df_rm = modulos_renta_stage[modulos_renta_stage['USUARIO_ID'].isin(usuario_ids)].copy()
+
+    if not df_rm.empty and 'MOVTO_RENTA_ID' in df_rm.columns and 'IMPORTE_UNITARIO' in df_rm.columns:
+        movto_max = (
+            df_rm
+            .groupby(['SUSCRIPCION_ID', 'USUARIO_ID'])['MOVTO_RENTA_ID']
+            .max()
+            .reset_index()
+        )
+        df_rm_reciente = df_rm[df_rm['MOVTO_RENTA_ID'].isin(movto_max['MOVTO_RENTA_ID'])]
+        valor_renta = (
+            df_rm_reciente
+            .groupby('USUARIO_ID')['IMPORTE_UNITARIO']
+            .sum()
+            .reset_index()
+            .rename(columns={'IMPORTE_UNITARIO': '_v_renta'})
+        )
+    else:
+        valor_renta = pd.DataFrame(columns=['USUARIO_ID', '_v_renta'])
+
+    df = df.merge(valor_trad, on='USUARIO_ID', how='left')
+    df = df.merge(valor_renta, on='USUARIO_ID', how='left')
+    df['_v_trad'] = pd.to_numeric(df['_v_trad'], errors='coerce').fillna(0)
+    df['_v_renta'] = pd.to_numeric(df['_v_renta'], errors='coerce').fillna(0)
+    df['Valor_licenciamiento'] = (df['_v_trad'] + df['_v_renta']).round(2)
+    return df.drop(columns=['_v_trad', '_v_renta'])
+
+
+def transform_clientes_nuevos(
+    df_venta_raw: pd.DataFrame,
+    df_renta_raw: pd.DataFrame,
+    clientes_stage: pd.DataFrame,
+    valor_mod_stage: pd.DataFrame,
+    modulos_renta_stage: pd.DataFrame,
+    suscripciones_stage: pd.DataFrame,
+    movtos_renta_stage: pd.DataFrame,
+    partners_stage: pd.DataFrame,
+    fecha_ini,
+) -> pd.DataFrame:
+    """Orquesta la detección y clasificación de clientes exclusivamente nuevos.
+
+    Ejecuta el flujo completo de transformación en 9 pasos:
+
+    1. Validar novedad en renta (descartar usuarios con renovaciones previas).
+    2. Unificar venta y renta, asignar modalidad (Tradicional/Suscripción/Mixto).
+    3. Buscar historial por nombre normalizado en ``clientes_stage``.
+    4. Calcular licenciamiento desde ``valor_mod_stage`` y ``modulos_renta_stage``.
+    5. Clasificar cada candidato como Nuevo o Existente.
+    6. Filtrar solo los clasificados como Nuevo.
+    7. Enriquecer con información demográfica del cliente y del partner.
+    8. Calcular valor económico.
+    9. Construir el DataFrame de salida con columnas estándar.
+
+    Args:
+        df_venta_raw (pd.DataFrame): Salida de
+            :func:`~extracts.extract_clientes_nuevos_venta`.
+        df_renta_raw (pd.DataFrame): Salida de
+            :func:`~extracts.extract_clientes_nuevos_renta`.
+        clientes_stage (pd.DataFrame): Stage completo de clientes.
+        valor_mod_stage (pd.DataFrame): Stage de valor de módulo.
+        modulos_renta_stage (pd.DataFrame): Stage de módulos de suscripción
+            (salida de ``transform_mods_suscripciones_msp``).
+        suscripciones_stage (pd.DataFrame): Stage de suscripciones.
+        movtos_renta_stage (pd.DataFrame): Stage de movimientos de renta.
+        partners_stage (pd.DataFrame): Stage de distribuidores/partners.
+        fecha_ini: Fecha de inicio del periodo (``date`` o ``str`` ``YYYY-MM-DD``).
+
+    Returns:
+        pd.DataFrame: Clientes exclusivamente nuevos con las columnas:
+            ``USUARIO_ID``, ``Fecha``, ``CLIENTE``, ``NOMBRE_COMERCIAL``,
+            ``GIRO``, ``CONTACTO``, ``EMAIL``, ``TELEFONO``, ``MODALIDAD``,
+            ``CIUDAD``, ``PARTNER``, ``REGIONAL``, ``Valor``, ``Modulos``,
+            ``Num_usuarios``, ``Num_modulos``, ``Suscripciones_Candados``.
+            Devuelve DataFrame vacío si no se detectan clientes nuevos.
+    """
+    print("Transformando datos de Clientes Nuevos...")
+
+    # 1. Validar novedad en renta
+    df_renta_filtrado = _filtrar_renta_por_novedad(
+        df_renta_raw, suscripciones_stage, movtos_renta_stage, fecha_ini
+    )
+
+    # 2. Unificar y clasificar modalidades
+    df_candidatos = _clasificar_modalidades(df_venta_raw, df_renta_filtrado)
+
+    if df_candidatos.empty:
+        print('No se encontraron candidatos a clientes nuevos.')
+        return pd.DataFrame()
+
+    # 3. Buscar historial por nombre
+    df_candidatos = _buscar_historial_nombre(df_candidatos, clientes_stage)
+
+    # 4. Calcular licenciamiento desde stages
+    df_candidatos = _calcular_licenciamiento(
+        df_candidatos, valor_mod_stage, modulos_renta_stage
+    )
+
+    # 5. Clasificar Nuevo / Existente
+    df_candidatos = _clasificar_tipo_cliente(df_candidatos)
+
+    # 6. Filtrar solo nuevos
+    df_nuevos = df_candidatos[df_candidatos['Tipo_Cliente'] == 'Nuevo'].copy()
+
+    if df_nuevos.empty:
+        print('No se encontraron clientes exclusivamente nuevos en el periodo.')
+        return pd.DataFrame()
+
+    # 7. Enriquecer con info de cliente y partner
+    df_nuevos = _enriquecer_info_cliente(df_nuevos, clientes_stage, partners_stage)
+
+    # 8. Calcular valor económico
+    df_nuevos = _calcular_valor_cliente(df_nuevos, valor_mod_stage, modulos_renta_stage)
+
+    # 9. Construir columnas finales
+    df_nuevos['Num_usuarios'] = df_nuevos[['Num_usuarios_renta', 'Num_usuarios_trad']].max(axis=1)
+    df_nuevos['Num_modulos'] = df_nuevos[['Cantidad_modulos_renta', 'Cantidad_modulos_trad']].max(axis=1)
+    df_nuevos['Suscripciones_Candados'] = df_nuevos[['Candados', 'Suscripciones']].max(axis=1)
+
+    # Renombrar FECHA -> Fecha
+    if 'FECHA' in df_nuevos.columns:
+        df_nuevos = df_nuevos.rename(columns={'FECHA': 'Fecha'})
+
+    _to_date(df_nuevos, 'Fecha')
+
+    partes_modulos = []
+    for col in ['LISTA_MODULOS_R', 'LISTA_MODULOS_T']:
+        if col in df_nuevos.columns:
+            partes_modulos.append(df_nuevos[col].fillna('').astype(str))
+
+    if partes_modulos:
+        df_nuevos['Modulos'] = partes_modulos[0]
+        for parte in partes_modulos[1:]:
+            df_nuevos['Modulos'] = df_nuevos['Modulos'].str.cat(
+                parte.where(parte != '', other=pd.NA), sep=' ', na_rep=''
+            )
+        df_nuevos['Modulos'] = df_nuevos['Modulos'].str.strip(' ')
+    else:
+        df_nuevos['Modulos'] = ''
+
+    output_cols = [
+        'USUARIO_ID', 'Fecha', 'CLIENTE','RFC','RAMO', 'GIRO',
+        'MODALIDAD', 'CIUDAD', 'DISTRIBUIDOR_ID',
+        'PARTNER', 'REGIONAL', 'Valor_licenciamiento', 'Modulos',
+        'Num_usuarios', 'Num_modulos', 'Suscripciones_Candados',
+    ]
+    available_out = [c for c in output_cols if c in df_nuevos.columns]
+    df_result = df_nuevos[available_out].reset_index(drop=True)
+
+    print(f"Clientes nuevos detectados: {len(df_result)}")
+    return df_result
+
+
+def clientes_nuevos_enriquecido(
+    df_clientes_nuevos: pd.DataFrame,
+    suscripciones_stage: pd.DataFrame,
+    movtos_renta_stage: pd.DataFrame,
+    fecha_ini,
+    fecha_fin,
+) -> pd.DataFrame:
+    
+    # Filtro para suscripciones no AG
+    suscr_no_ag = (
+    suscripciones_stage
+    .loc[suscripciones_stage['TIPO_SUSCRIPCION'].ne('AG'),
+         ['USUARIO_ID', 'SUSCRIPCION_ID', 'CANDADO_ID', 'ESTATUS_SUSCRIPCION', 'FRECUENCIA','TIPO_SUSCRIPCION', 'FECHA_ACTIVACION', 'IMPORTE_SUSCRIPCION']]
+    .set_index('SUSCRIPCION_ID')
+    )
+
+    suscr_no_ag['FRECUENCIA'] = suscr_no_ag['FRECUENCIA'].str.strip()
+
+    # ----------------------------- Agregar la frecuencia del cliente -------------------
+    usuarios_con_activo = (
+        suscr_no_ag.groupby('USUARIO_ID')['ESTATUS_SUSCRIPCION']
+        .transform(lambda x: (x == 'Activa').any())
+    )
+
+    # Filtrar por activas o cualquier otro estatus
+    df_filtrado = suscr_no_ag[
+        (usuarios_con_activo & (suscr_no_ag['ESTATUS_SUSCRIPCION'] == 'Activa')) |
+        (~usuarios_con_activo)
+    ]
+
+    resultado_frecuencia = (
+        df_filtrado.groupby('USUARIO_ID')['FRECUENCIA']
+        .agg(lambda x: " ".join(sorted(x.unique())))
+        .reset_index(name='Frecuencia')
+    )
+
+    # Añadir frecuencia del cliente
+    df_clientes_nuevos= df_clientes_nuevos.merge(
+        resultado_frecuencia,
+        on='USUARIO_ID',
+        how='left'
+    )
+
+    df_clientes_nuevos['Frecuencia'] = df_clientes_nuevos['Frecuencia'].str.strip()
+    df_clientes_nuevos['Frecuencia'] = df_clientes_nuevos['Frecuencia'].fillna('Sin frecuencia')
+
+    #-------------------------------------Valor real---------------------------------------
+        # Copia base
+    movtos = movtos_renta_stage.copy()
+
+    # Asegurar tipos
+    movtos['FECHA_COBRO'] = pd.to_datetime(movtos['FECHA_COBRO'], errors='coerce')
+    movtos['IMPORTE'] = pd.to_numeric(movtos['IMPORTE'], errors='coerce').fillna(0.0)
+
+    mask = (
+        movtos['ESTATUS_CONCILIACION'].str.lower().eq('conciliado')
+        & movtos['FECHA_COBRO'].notna()
+        & movtos['SUSCRIPCION_ID'].isin(suscr_no_ag.index)
+    )
+
+    # Filtro por fecha inicial
+    if fecha_ini is not None:
+        fecha_ini = pd.to_datetime(fecha_ini)
+        mask &= movtos['FECHA_COBRO'].ge(fecha_ini)
+
+    # Filtro por fecha final inclusiva
+    if fecha_fin is not None:
+        fecha_fin = pd.to_datetime(fecha_fin) + pd.Timedelta(days=1)
+        mask &= movtos['FECHA_COBRO'].lt(fecha_fin)
+
+    # Movimientos válidos
+    movtos_valor = movtos.loc[mask, ['SUSCRIPCION_ID', 'IMPORTE']].copy()
+
+    # Agregar USUARIO_ID desde suscr_no_ag
+    movtos_valor = movtos_valor.join(
+        suscr_no_ag[['USUARIO_ID']],
+        on='SUSCRIPCION_ID',
+        how='left'
+    )
+
+    # Filtrar solo clientes nuevos
+    usuarios_clientes_nuevos = df_clientes_nuevos['USUARIO_ID'].dropna().unique()
+
+    movtos_valor = movtos_valor[
+        movtos_valor['USUARIO_ID'].isin(usuarios_clientes_nuevos)
+    ].copy()
+
+    # Calcular valor por cliente
+    valor_por_cliente = (
+        movtos_valor
+        .groupby('USUARIO_ID', as_index=False)['IMPORTE']
+        .sum()
+        .rename(columns={'IMPORTE': 'valor_cliente'})
+    )
+
+    valor_por_cliente['Valor_real'] = (
+        valor_por_cliente['valor_cliente'] / 1.16
+    ).round(2)
+
+    # Agregar Valor_real_fact a df_clientes_nuevos
+    df_clientes_nuevos = df_clientes_nuevos.merge(
+        valor_por_cliente[['USUARIO_ID','Valor_real']],
+        on='USUARIO_ID',
+        how='left'
+    )
+
+    # Clientes sin movimientos quedan en 0
+    df_clientes_nuevos['Valor_real'] = (
+        df_clientes_nuevos['Valor_real']
+        .fillna(0)
+        .round(2)
+    )
+    #---------------------Clasificación de valor de licenciamiento------------------------------
+    valor = df_clientes_nuevos['Valor_licenciamiento']
+
+    condiciones_valor = [
+        # 1) Menor que $20,000 pesos
+        (valor < 20000),
+        # 2) Entre $20,000 y $49,999 pesos
+        (valor >= 20000) & (valor <= 49999),
+        # 3) Entre $50,000 y $99,999 pesos
+        (valor >= 50000) & (valor <= 99999),
+        # 4) Entre $100,000 y $149,999 pesos
+        (valor >= 100000) & (valor <= 149999),
+        # 5) Entre $150,000 y $199,999 pesos
+        (valor >= 150000) & (valor <= 199999),
+        # 6) Entre $200,000 y $299,999 pesos
+        (valor >= 200000) & (valor <= 299999),
+        # 7) Entre $300,000 y $399,999 pesos
+        (valor >= 300000) & (valor <= 399999),
+        # 8) Mayor que $400,000
+        (valor >= 400000),
+    ]
+
+    # --- Valores para cada condición
+    etiquetas_valor = [
+        'Menor que $20 000 pesos', # Caso 1
+        'Entre $20 000 y $49 999 pesos', # Caso 2
+        'Entre $50 000 y $99 999 pesos', # Caso 3
+        'Entre $100 000 y $149 999 pesos', # Caso 4
+        'Entre $150 000 y $199 999 pesos', # Caso 5
+        'Entre $200 000 y $299 999 pesos', # Caso 6
+        'Entre $300 000 y $399 999 pesos', #Caso 7
+        'Mayor que $400 000', # Caso 8
+    ]
+
+    df_clientes_nuevos['Clasificacion_valor_licenciamiento'] = np.select(condiciones_valor, etiquetas_valor, default='No aplica')
+    #-----------------------------------Validación de tipo persona-----------------------------
+    df_clientes_nuevos['RFC'] = (
+        df_clientes_nuevos['RFC']
+        .astype(str)
+        .str.strip()
+        .str.upper()
+    )
+
+    df_clientes_nuevos['Tipo_persona'] = np.where(
+        df_clientes_nuevos['RFC'].str.len() == 13,
+        'Persona física',
+        np.where(
+            df_clientes_nuevos['RFC'].str.len() == 12,
+            'Persona moral',
+            'RFC inválido'
+        )
+    )
+    # ------------------------- Clasificación del semento/tamaño de empresa -------------------------
+    num_users= df_clientes_nuevos['Num_usuarios']
+
+    condiciones_tam_empresa = [
+        # 1) Micro (1-3)
+        (num_users <= 3),
+        # 2) Pequeña (4-10)
+        (num_users <= 10),
+        # 3) PyME baja (11-50)
+        (num_users <= 50),
+        # 4) Mediana (51-250)
+        (num_users <= 250),
+        # 8) Grande (>250)
+        (num_users > 250),
+    ]
+
+    # --- Valores para cada condición
+    etiquetas_tam_empresa = [
+        'Micro (1-3)', # Caso 1
+        'Pequeña (4-10)', # Caso 2
+        'PyME baja (11-50)', # Caso 3
+        'Mediana (51-250)', #Caso 4
+        'Grande (>250)', # Caso 5
+    ]
+
+    df_clientes_nuevos['Tamaño_empresa'] = np.select(condiciones_tam_empresa, etiquetas_tam_empresa, default='No aplica')
+    # ------------------------- Rango de valor real -------------------------
+    valor_generado= df_clientes_nuevos['Valor_real']
+
+    condiciones_rango_val = [
+        # 1) < $1k
+        (valor_generado < 1000),
+        # 2) $1k-$5k
+        (valor_generado < 5000),
+        # 3) $5k-$20k$20k-$50k
+        (valor_generado < 20000),
+        # 4) $20k-$50k
+        (valor_generado < 50000),
+        # 8) > $50k
+        (valor_generado > 50000),
+    ]
+
+    # --- Valores para cada condición
+    etiquetas_rango_val = [
+        '< $1k', # Caso 1
+        '$1k-$5k', # Caso 2
+        '$5k-$20k', # Caso 3
+        '$20k-$50k', #Caso 4
+        '> $50k', # Caso 5
+    ]
+
+    df_clientes_nuevos['Rango_valor'] = np.select(condiciones_rango_val, etiquetas_rango_val, default='No aplica')
+    # ------------------------- Rango de número de módulos -------------------------
+    num_mods= df_clientes_nuevos['Num_modulos']
+
+    condiciones_rango_mods = [
+        # 1) 1 a 5
+        (num_mods <= 5),
+        # 2) 6 a 10
+        (num_mods <= 10),
+        # 3) Más de 10
+        (num_mods > 10),
+    ]
+
+    # --- Valores para cada condición
+    etiquetas_rango_mods = [
+        '1 a 5', # Caso 1
+        '6 a 10', # Caso 2
+        'Más de 10', # Caso 3
+    ]
+
+    df_clientes_nuevos['Rango_modulos'] = np.select(condiciones_rango_mods, etiquetas_rango_mods, default='No aplica')
+    # ------------------------- Clasificación de módulos por su uso y función -------------------------
+    operativos = ['inventarios','punto de venta','ventas','en ruta']
+    administrativos = ['compras','cuentas por cobrar','cuentas por pagar']
+    financieros = ['contabilidad electrónica','bancos','nómina']
+    expansion = ['sync-e','administrador de sucursales','ceo móvil']
+
+    # Clasificación de módulos por función/uso
+    
+    mods_lower = df_clientes_nuevos['Modulos'].fillna('').astype(str).str.lower()
+
+    cond_operativo = mods_lower.apply(lambda x: any(m in x for m in operativos))
+    cond_administrativo = mods_lower.apply(lambda x: any(m in x for m in administrativos))
+    cond_financiero = mods_lower.apply(lambda x: any(m in x for m in financieros))
+    cond_expansion = mods_lower.apply(lambda x: any(m in x for m in expansion))
+
+    df_clientes_nuevos['Tipo_configuracion'] = ''
+
+    df_clientes_nuevos.loc[cond_operativo, 'Tipo_configuracion'] += 'Operativo + '
+    df_clientes_nuevos.loc[cond_administrativo, 'Tipo_configuracion'] += 'Administrativo + '
+    df_clientes_nuevos.loc[cond_financiero, 'Tipo_configuracion'] += 'Financiero + '
+    df_clientes_nuevos.loc[cond_expansion, 'Tipo_configuracion'] += 'Expansión + '
+
+    df_clientes_nuevos['Tipo_configuracion'] = (
+        df_clientes_nuevos['Tipo_configuracion']
+        .str.rstrip(' +')
+    )
+
+    df_clientes_nuevos.loc[
+        df_clientes_nuevos['Tipo_configuracion'].eq(''),
+        'Tipo_configuracion'
+    ] = 'Otros'
+
+    df_clientes_nuevos = df_clientes_nuevos.drop(columns=['RFC'])
+
+    # Derivados de fecha de alta del cliente nuevo
+    _mes = pd.to_datetime(df_clientes_nuevos['Fecha'], errors='coerce').dt.month
+
+    nombres_mes = {
+        1:'Enero', 2:'Febrero', 3:'Marzo', 4:'Abril', 5:'Mayo', 6:'Junio',
+        7:'Julio', 8:'Agosto', 9:'Septiembre', 10:'Octubre', 11:'Noviembre', 12:'Diciembre',
+    }
+    df_clientes_nuevos['mes'] = _mes.map(nombres_mes)
+    df_clientes_nuevos['trimestre']  = ((_mes - 1) // 3 + 1).astype('Int64')
+    df_clientes_nuevos['semestre']   = (_mes <= 6).map({True: 1, False: 2}).astype('Int64')
+
+    df_clientes_nuevos['acceso'] = 'si'
+    
+    return df_clientes_nuevos
