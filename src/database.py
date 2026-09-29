@@ -75,6 +75,12 @@ class FirebirdDB:
         ``fetchall`` y extrae los nombres de columna del descriptor del cursor.
         El cursor se cierra tras la lectura.
 
+        Un error de SQL se **relanza**. La versión anterior devolvía
+        ``(None, None)``, y ese sentinel llegaba al transform como un DataFrame
+        vacío: la corrida reventaba mucho después con un ``KeyError`` que no
+        señalaba la causa real, y en un transform sin columnas obligatorias habría
+        podido cargar un dataset vacío a S3 sin que nada fallara.
+
         Args:
             query (str): Sentencia SQL a ejecutar (solo lectura; no usar para DML).
 
@@ -83,20 +89,23 @@ class FirebirdDB:
                 - ``result`` (list[tuple]): Lista de filas devueltas por la consulta.
                 - ``column_names`` (list[str]): Nombres de las columnas en el orden
                   en que aparecen en el ``SELECT``.
-            Si ocurre un error devuelve ``(None, None)``.
+
+        Raises:
+            Exception: Cualquier error de ejecución de la consulta, tal como lo
+                reporta el driver.
         """
+        cursor = self.connection.cursor()
         try:
-            cursor = self.connection.cursor()
             print("Ejecutando consulta...")
             cursor.execute(query)
             result = cursor.fetchall()
             column_names = [description[0] for description in cursor.description]
-            cursor.close()
-            print("Conexión cerrada...")
             return result, column_names
         except Exception as e:
             print(f"Error al ejecutar la consulta: {e}")
-            return None, None
+            raise
+        finally:
+            cursor.close()
 
     def execute_query_ntb_params(self, query: str, params=None):
         """Ejecuta una sentencia SQL con parámetros posicionales y devuelve todas las filas.

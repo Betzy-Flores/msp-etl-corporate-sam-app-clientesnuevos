@@ -284,6 +284,16 @@ def extract_valor_modulo_msp() -> pd.DataFrame:
         - ``NUMUSUARIOS``: Número de usuarios de la licencia.
         - ``ValorModulo``: Precio del módulo en la licencia correspondiente
           (en pesos, escala ×1 000).
+
+    Nota:
+        El ``CAST(... AS NUMERIC(18,7))`` sobre el producto es obligatorio desde
+        la migración a Firebird 5. Las columnas ``VALOR_*`` son ``NUMERIC(18,6)``
+        y, a partir de Firebird 4, el resultado de multiplicarlas por ``1000.0``
+        excede los 18 dígitos de precisión, por lo que el motor lo promueve a
+        ``INT128``. El driver ``fdb`` usa la API legacy (hasta Firebird 3) y no
+        sabe describir ese tipo, fallando con ``SQLCODE -804 (Incorrect values
+        within SQLDA structure)``. El ``CAST`` fija el tipo en el rango legacy y
+        reproduce exactamente la escala que devolvía Firebird 3.
     """
     sql = """ SELECT u.USUARIO_ID, c.CANDADO_ID,
 CASE c.USO
@@ -291,15 +301,17 @@ CASE c.USO
     WHEN 'N' THEN 'Tradicional'
     WHEN 'r' THEN 'Renta'
 END  USO_CANDADO,
-s.SISTEMA_ID, s.NOMBRE AS MODULO, tcl.NOMBRE AS TIPOLICENCIA,
+s.SISTEMA_ID, tcl.NOMBRE AS TIPOLICENCIA,
 tcl.NUM_USUARIOS AS NUMUSUARIOS,
-((CASE tcl.TIPO_LICENCIA_ID
+CAST((CASE tcl.TIPO_LICENCIA_ID
         WHEN 4 THEN Val.Valor_B
         WHEN 5 THEN Val.VALOR_RL
         WHEN 6 THEN Val.VALOR_RP
         WHEN 14023798 THEN Val.VALOR_RO
         ELSE Val.VALOR_RC
-    END) * 1000.0) ValorModulo
+    END) * 1000.0 AS NUMERIC(18,7)) ValorModulo,
+s.NOMBRE AS MODULO,
+vs.VERSION_SIS_ALIAS AS VERSION_SIS
 FROM USUARIOS u
 JOIN Candados C ON U.Usuario_id = C.USUARIO_ID
 JOIN CANDADOS_DET cd ON C.CANDADO_ID = cd.CANDADO_ID
@@ -323,6 +335,19 @@ def extract_suscripciones() -> pd.DataFrame:
 
     Incluye el importe vigente (último movimiento de renta), la política de
     descuento aplicada y la frecuencia de pago.
+
+    **Política de descuento.** Origen eliminó ``SUSCRIPCIONES.POLITICA_DSCTOS_ID``
+    entre el 21 y el 22 de septiembre de 2026 y movió la relación a la tabla
+    puente ``POLS_DSCTOS_SUSCRIPCIONES``, lo que tumbaba la corrida diaria con
+    ``SQLCODE -206 · Column unknown · S.POLITICA_DSCTOS_ID``. El join directo se
+    sustituye por dos ``LEFT JOIN`` encadenados a través de esa tabla.
+
+    Se eligió el join y no una subconsulta escalar a propósito: nada en la tabla
+    puente impide dos vigencias por suscripción — el único trigger solo genera el
+    Id — y ``FECHA_INI`` está en ``NULL`` en las 570 filas migradas, así que hoy
+    no hay forma de ordenar por vigencia. Si llegara a haber duplicados, es
+    preferible que el ETL se detenga a que publique en silencio una política
+    elegida por un criterio que nadie ha definido.
 
     Returns:
         pd.DataFrame: DataFrame con las columnas:
@@ -378,7 +403,8 @@ s.FECHA_INI, s.FECHA_FIN
 FROM SUSCRIPCIONES s
 JOIN USUARIOS u ON u.USUARIO_ID = s.USUARIO_ID
 JOIN DISTRIBUIDORES C ON C.DISTRIBUIDOR_ID = u.DISTRIBUIDOR_ID
-LEFT OUTER JOIN POLITICAS_DSCTOS_RENTAS pdr ON s.POLITICA_DSCTOS_ID = pdr.POLITICA_DSCTOS_ID """
+LEFT OUTER JOIN POLS_DSCTOS_SUSCRIPCIONES pds ON pds.SUSCRIPCION_ID = s.SUSCRIPCION_ID
+LEFT OUTER JOIN POLITICAS_DSCTOS_RENTAS pdr ON pdr.POLITICA_DSCTOS_ID = pds.POLITICA_DSCTOS_ID """
 
     db = FirebirdDB()
     db.connect()
@@ -1146,6 +1172,11 @@ def extract_clientes_nuevos_venta(
     únicamente candados de propiedad (``USO = 'N'``). Excluye el distribuidor
     raíz configurado para evitar contaminar el reporte con movimientos internos.
 
+    Sin cambios de fondo respecto a la versión original: el SP ya ancla contra el
+    historial absoluto del usuario mediante
+    ``NOT EXISTS (MOVTOS del usuario con FECHA < fecha_ini AND CANCELADO='N')``,
+    así que un segundo candado nunca vuelve a marcarlo como nuevo.
+
     Args:
         fecha_ini (date): Fecha de inicio del periodo (inclusive).
         fecha_fin (date): Fecha de fin del periodo (inclusive).
@@ -1189,13 +1220,31 @@ def extract_clientes_nuevos_renta(
     id_distribuidor: int,
     obtener_arbol_completo: bool,
     excluir_distribuidor_id: int = 7476,
+    exigir_folio_directo: bool = False,
 ) -> pd.DataFrame:
     """Extrae clientes nuevos en modalidad Suscripción para el periodo indicado.
 
-    Identifica el primer cobro completado (``ESTATUS_MOVTO='A'``,
-    ``ESTATUS_PROCESO='A'``, con folio de factura) de cada suscripción,
-    asegurando que no existan pagos previos para la misma suscripción mediante
-    una subconsulta ``NOT EXISTS``. Solo incluye candados de renta (``USO='r'``).
+    Identifica el **primer cobro pagado del usuario** y devuelve una sola fila
+    por cliente.
+
+    El ancla se calcula con ``ROW_NUMBER()`` particionado por ``USUARIO_ID``
+    sobre **todo el historial**, y el periodo se aplica *después*. Eso hace que
+    la fecha de cliente nuevo sea una propiedad absoluta del usuario: correr el
+    rango completo de una vez da lo mismo que correr los cortes mensuales.
+
+    La versión anterior correlacionaba el ``NOT EXISTS`` por ``SUSCRIPCION_ID``,
+    así que cada suscripción adicional del mismo cliente volvía a calificar como
+    "primer cobro" y el cliente reaparecía en meses posteriores.
+
+    **Fecha de cobro efectiva.** Cuando el cobro se factura de forma agrupada, la
+    fila del cliente trae ``FECHA_COBRO`` en ``NULL`` y tanto el folio como la
+    fecha viven en el movimiento agrupador (una suscripción tipo ``AG``). Por eso
+    se resuelve con ``COALESCE(MR.FECHA_COBRO, AGR.FECHA_COBRO)`` siguiendo
+    ``MOVTO_RENTA_AGRUPADOR_ID``, y el orden del ancla usa esa fecha en lugar de
+    ``MOVTOS_RENTA."FECHA"``, que tiene 144 filas con año ``0001`` o ``9999``.
+
+    Solo incluye candados de renta (``USO='r'``), que es el universo de Módulos:
+    los demás tipos de suscripción no tienen candado.
 
     Args:
         fecha_ini (date): Fecha de inicio del rango (``FECHA_COBRO BETWEEN``).
@@ -1204,11 +1253,17 @@ def extract_clientes_nuevos_renta(
         obtener_arbol_completo (bool): Si ``True`` usa ``GET_ARBOL_DISTRIB`` para
             incluir la jerarquía completa del distribuidor.
         excluir_distribuidor_id (int): ID del distribuidor a excluir. Por defecto ``7476``.
+            Su historial sí cuenta como antigüedad; solo se omite del reporte.
+        exigir_folio_directo (bool): Si ``True`` conserva las condiciones de
+            candidatura del proceso anterior (``FACTURA_MSP_FOLIO`` y ``MOVTO_ID``
+            obligatorios en la fila reportable). En ``False``, el default, el ancla
+            y la fila reportable comparten definición y se recuperan los clientes
+            cuyo primer cobro se facturó por agrupador.
 
     Returns:
-        pd.DataFrame: DataFrame con las columnas:
+        pd.DataFrame: Una fila por usuario, con las columnas:
 
-        - ``MOVTO_RENTA_ID``: ID del movimiento de activación.
+        - ``MOVTO_RENTA_ID``: ID del movimiento del primer cobro pagado.
         - ``SUSCRIPCION_ID``: ID de la suscripción.
         - ``FECHA_COBRO``: Fecha efectiva del primer cobro.
         - ``USUARIO_ID``: Identificador del cliente.
@@ -1217,48 +1272,64 @@ def extract_clientes_nuevos_renta(
         - ``DISTRIBUIDOR_ID``: Distribuidor que registró la activación.
         - ``FECHA_HORA_CREACION``: Timestamp de creación del movimiento de candado.
     """
+    folio_filter = (
+        "AND T.FACTURA_MSP_FOLIO IS NOT NULL AND T.MOVTO_ID IS NOT NULL"
+        if exigir_folio_directo else ""
+    )
+
     if not id_distribuidor:
         distrib_filter = ""
         extra_params: tuple = ()
     elif obtener_arbol_completo:
-        distrib_filter = "AND M.DISTRIBUIDOR_ID IN (SELECT DISTRIBUIDOR_ID FROM GET_ARBOL_DISTRIB(?, 'R', 'S'))"
+        distrib_filter = "AND T.DISTRIBUIDOR_ID IN (SELECT DISTRIBUIDOR_ID FROM GET_ARBOL_DISTRIB(?, 'R', 'S'))"
         extra_params = (id_distribuidor,)
     else:
-        distrib_filter = "AND M.DISTRIBUIDOR_ID = ?"
+        distrib_filter = "AND T.DISTRIBUIDOR_ID = ?"
         extra_params = (id_distribuidor,)
 
     sql = f"""
         SELECT
-            MR.MOVTO_RENTA_ID,
-            MR.SUSCRIPCION_ID,
-            MR.FECHA_COBRO,
-            S.USUARIO_ID,
-            S.CANDADO_ID,
-            MR.MOVTO_ID,
-            M.DISTRIBUIDOR_ID,
-            M.FECHA_HORA_CREACION
-        FROM MOVTOS_RENTA MR
-        JOIN SUSCRIPCIONES S ON S.SUSCRIPCION_ID = MR.SUSCRIPCION_ID
-        JOIN MOVTOS M ON M.MOVTO_ID = MR.MOVTO_ID
-        JOIN CANDADOS C ON C.CANDADO_ID = S.CANDADO_ID AND C.USO = 'r'
-        WHERE MR.FECHA_COBRO BETWEEN ? AND ?
-          AND MR.ESTATUS_MOVTO = 'A'
-          AND MR.ESTATUS_PROCESO = 'A'
-          AND MR.FACTURA_MSP_FOLIO IS NOT NULL
-          AND MR.MOVTO_ID IS NOT NULL
-          AND M.DISTRIBUIDOR_ID <> ?
+            T.MOVTO_RENTA_ID,
+            T.SUSCRIPCION_ID,
+            T.FECHA_COBRO,
+            T.USUARIO_ID,
+            T.CANDADO_ID,
+            T.MOVTO_ID,
+            T.DISTRIBUIDOR_ID,
+            T.FECHA_HORA_CREACION
+        FROM (
+            SELECT
+                MR.MOVTO_RENTA_ID,
+                MR.SUSCRIPCION_ID,
+                COALESCE(MR.FECHA_COBRO, AGR.FECHA_COBRO) AS FECHA_COBRO,
+                S.USUARIO_ID,
+                S.CANDADO_ID,
+                MR.MOVTO_ID,
+                MR.FACTURA_MSP_FOLIO,
+                COALESCE(M.DISTRIBUIDOR_ID, U.DISTRIBUIDOR_ID) AS DISTRIBUIDOR_ID,
+                M.FECHA_HORA_CREACION,
+                ROW_NUMBER() OVER (
+                    PARTITION BY S.USUARIO_ID
+                    ORDER BY COALESCE(MR.FECHA_COBRO, AGR.FECHA_COBRO), MR.MOVTO_RENTA_ID
+                ) AS RN
+            FROM MOVTOS_RENTA MR
+            JOIN SUSCRIPCIONES S ON S.SUSCRIPCION_ID = MR.SUSCRIPCION_ID
+            JOIN USUARIOS      U ON U.USUARIO_ID     = S.USUARIO_ID
+            JOIN CANDADOS      C ON C.CANDADO_ID     = S.CANDADO_ID AND C.USO = 'r'
+            LEFT JOIN MOVTOS   M ON M.MOVTO_ID       = MR.MOVTO_ID
+            LEFT JOIN MOVTOS_RENTA AGR ON AGR.MOVTO_RENTA_ID = MR.MOVTO_RENTA_AGRUPADOR_ID
+            WHERE MR.ESTATUS_MOVTO   = 'A'
+              AND MR.ESTATUS_PROCESO = 'A'
+              AND MR.IMPORTE > 0
+              AND COALESCE(MR.FECHA_COBRO, AGR.FECHA_COBRO) IS NOT NULL
+              AND (MR.FACTURA_MSP_FOLIO IS NOT NULL OR MR.MOVTO_RENTA_AGRUPADOR_ID IS NOT NULL)
+        ) T
+        WHERE T.RN = 1
+          AND T.FECHA_COBRO BETWEEN ? AND ?
+          AND T.DISTRIBUIDOR_ID <> ?
+          {folio_filter}
           {distrib_filter}
-          AND NOT EXISTS (
-                SELECT 1
-                FROM MOVTOS_RENTA X
-                WHERE X.SUSCRIPCION_ID = MR.SUSCRIPCION_ID
-                  AND X.IMPORTE > 0
-                  AND X.ESTATUS_MOVTO = 'A'
-                  AND X.ESTATUS_PROCESO = 'A'
-                  AND (X.FACTURA_MSP_FOLIO IS NOT NULL OR X.MOVTO_RENTA_AGRUPADOR_ID IS NOT NULL)
-                  AND X.FECHA <= MR.FECHA
-                  AND X.MOVTO_RENTA_ID <> MR.MOVTO_RENTA_ID
-          )
+        ORDER BY T.USUARIO_ID, T.FECHA_COBRO
     """
     params = (fecha_ini, fecha_fin, excluir_distribuidor_id) + extra_params
 
@@ -1272,4 +1343,13 @@ def extract_clientes_nuevos_renta(
             "MOVTO_RENTA_ID", "SUSCRIPCION_ID", "FECHA_COBRO", "USUARIO_ID",
             "CANDADO_ID", "MOVTO_ID", "DISTRIBUIDOR_ID", "FECHA_HORA_CREACION",
         ])
-    return pd.DataFrame(result, columns=column_names)
+
+    df = pd.DataFrame(result, columns=column_names)
+
+    # El ancla ya garantiza unicidad por usuario; se deja explícito como control.
+    if not df.empty and df["USUARIO_ID"].duplicated().any():
+        raise AssertionError(
+            "El ancla por USUARIO_ID no está siendo único: "
+            f"{df['USUARIO_ID'].duplicated().sum()} filas repetidas."
+        )
+    return df

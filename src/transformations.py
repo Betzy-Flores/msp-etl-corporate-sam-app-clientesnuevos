@@ -35,6 +35,7 @@ from pandas.tseries.offsets import MonthEnd
 import os
 import re
 import unicodedata
+from difflib import SequenceMatcher
 
 
 # ------------------------------
@@ -141,22 +142,22 @@ def transform_clientes_msp(clientes_raw):
     clientes_stage.loc[clientes_stage['CLIENTE'] == 'A&Q ALFA LLANTAS', 'CLIENTE'] = 'A y Q ALFA LLANTAS'
     
     # Rellena los valores nulos en la columna 'NOMBRE_COMERCIAL' con 'Sin nombre comercial'
-    clientes_stage['NOMBRE_COMERCIAL'].fillna('SIN NOMBRE COMERCIAL', inplace=True)
+    clientes_stage['NOMBRE_COMERCIAL'] = clientes_stage['NOMBRE_COMERCIAL'].fillna('SIN NOMBRE COMERCIAL')
 
     # Rellena los valores nulos en la columna 'EMAIL' con 'Sin email'
-    clientes_stage['EMAIL'].fillna('Sin email', inplace=True)
+    clientes_stage['EMAIL'] = clientes_stage['EMAIL'].fillna('Sin email')
 
     # Rellena los valores nulos en la columna 'TELEFONO' con 'Sin teléfono de contacto'
-    clientes_stage['TELEFONO'].fillna('Sin teléfono de contacto', inplace=True)
+    clientes_stage['TELEFONO'] = clientes_stage['TELEFONO'].fillna('Sin teléfono de contacto')
 
     # Rellena los valores nulos en la columna 'RFC' con 'Sin RFC registrado'
-    clientes_stage['RFC'].fillna('Sin RFC registrado', inplace=True)
+    clientes_stage['RFC'] = clientes_stage['RFC'].fillna('Sin RFC registrado')
 
     # Rellena los valores nulos en la columna 'CODIGO_POSTAL' con 'Sin C.P registrado'
-    clientes_stage['CODIGO_POSTAL'].fillna('Sin C.P registrado', inplace=True)
+    clientes_stage['CODIGO_POSTAL'] = clientes_stage['CODIGO_POSTAL'].fillna('Sin C.P registrado')
 
     # Rellena los valores nulos en la columna 'CONTACTO' con 'Sin dato de contacto registrado'
-    clientes_stage['CONTACTO'].fillna('Sin dato de contacto registrado', inplace=True)
+    clientes_stage['CONTACTO'] = clientes_stage['CONTACTO'].fillna('Sin dato de contacto registrado')
 
     # Verifica si la columna 'REGIONAL' está vacía o contiene un valor vacío y asigna 'Sin regional asignada' en esos casos
     vacios = clientes_stage['REGIONAL'].isnull() | (clientes_stage['REGIONAL'] == '')
@@ -284,7 +285,7 @@ def transform_suscripciones_msp(suscripciones_raw):
     # Copia el DataFrame original para evitar modificar los datos originales
     suscripciones_stage = suscripciones_raw.copy()
     # Rellena los valores nulos en la columna 'POLITICA_APLICADA' con 'Sin política aplicada'
-    suscripciones_stage['POLITICA_APLICADA'].fillna('Sin política aplicada', inplace=True)
+    suscripciones_stage['POLITICA_APLICADA'] = suscripciones_stage['POLITICA_APLICADA'].fillna('Sin política aplicada')
     _to_date(suscripciones_stage, 'FECHA_ACTIVACION')
     
     # Limpieza de texto en todas las columnas string
@@ -474,13 +475,13 @@ def transform_pedidos_msp(pedidos_raw):
     
     # Rellenar valores nulos o vacíos en ORDEN_COMPRA, USO_CANDADO y FOLIO_DOCTO_VE
     if 'ORDEN_COMPRA' in pedidos_stage.columns:
-        pedidos_stage['ORDEN_COMPRA'].replace([None, np.nan, ''], 'Sin registro', inplace=True)
+        pedidos_stage['ORDEN_COMPRA'] = pedidos_stage['ORDEN_COMPRA'].replace([None, np.nan, ''], 'Sin registro')
     
     if 'USO_CANDADO' in pedidos_stage.columns:
-        pedidos_stage['USO_CANDADO'].fillna('Sin registro', inplace=True)
+        pedidos_stage['USO_CANDADO'] = pedidos_stage['USO_CANDADO'].fillna('Sin registro')
     
     if 'FOLIO_DOCTO_VE' in pedidos_stage.columns:
-        pedidos_stage['FOLIO_DOCTO_VE'].fillna('Sin folio', inplace=True)
+        pedidos_stage['FOLIO_DOCTO_VE'] = pedidos_stage['FOLIO_DOCTO_VE'].fillna('Sin folio')
     # --- Timestamp sin milisegundos ---
     #_to_timestamp_s(pedidos_stage, ['FECHA_HORA_CREACION','FECHA_HORA_ULT_MODIF'])
     for col in ["FECHA_HORA_CREACION","FECHA_HORA_ULT_MODIF"]:
@@ -513,16 +514,16 @@ def transform_pedidos_det_msp(pedidosdet_raw):
         pedidosdet_stage = pedidosdet_stage.dropna(subset=['PEDIDO_DET_ID'])
     # Rellenar valores nulos o vacíos en VERSION_ACTUAL_ALIAS, VERSION_ORIGEN_ALIAS, TIPO_LICIENCIA_ORIGEN, USUARIOS_ORIGEN
     if 'VERSION_ACTUAL_ALIAS' in pedidosdet_stage.columns:
-        pedidosdet_stage['VERSION_ACTUAL_ALIAS'].replace([None, np.nan, ''], 'Sin versión actual', inplace=True)
+        pedidosdet_stage['VERSION_ACTUAL_ALIAS'] = pedidosdet_stage['VERSION_ACTUAL_ALIAS'].replace([None, np.nan, ''], 'Sin versión actual')
     
     if 'VERSION_ORIGEN_ALIAS' in pedidosdet_stage.columns:
-        pedidosdet_stage['VERSION_ORIGEN_ALIAS'].replace([None, np.nan, ''], 'Sin versión origen', inplace=True)
+        pedidosdet_stage['VERSION_ORIGEN_ALIAS'] = pedidosdet_stage['VERSION_ORIGEN_ALIAS'].replace([None, np.nan, ''], 'Sin versión origen')
     
     if 'TIPO_LICIENCIA_ORIGEN' in pedidosdet_stage.columns:
-        pedidosdet_stage['TIPO_LICIENCIA_ORIGEN'].replace([None, np.nan, ''], 'Sin licencia origen', inplace=True)
+        pedidosdet_stage['TIPO_LICIENCIA_ORIGEN'] = pedidosdet_stage['TIPO_LICIENCIA_ORIGEN'].replace([None, np.nan, ''], 'Sin licencia origen')
     
     if 'USUARIOS_ORIGEN' in pedidosdet_stage.columns:
-        pedidosdet_stage['USUARIOS_ORIGEN'].replace([None, np.nan, ''], 0, inplace=True)
+        pedidosdet_stage['USUARIOS_ORIGEN'] = pedidosdet_stage['USUARIOS_ORIGEN'].replace([None, np.nan, ''], 0)
     # --- Timestamp sin milisegundos ---
     #_to_timestamp_s(pedidosdet_stage, ['FECHA_HORA_CREACION','FECHA_HORA_ULT_MODIF'])
     for col in ["FECHA_HORA_CREACION","FECHA_HORA_ULT_MODIF"]:
@@ -1534,29 +1535,151 @@ class PersDesempenoDistribuidores:
 # CLIENTES NUEVOS
 # ---------------------------------------------------------------------------
 
-def normaliza_nombre(nombre) -> str:
-    """Normaliza un nombre para búsqueda de historial sin duplicar clientes.
+# Sufijos de razón social, como patrones completos. Tomado de la limpieza de
+# `ntb_suscripciones - tableros.ipynb`, que es más segura que eliminar "DE" suelto:
+# la versión anterior convertía "DE LA ROSA" en "LA ROSA".
+_SUFIJOS_RAZON_SOCIAL = [
+    r"\s+S\s*A\s+DE\s+C\s*V\b",
+    r"\s+S\s+DE\s+RL\s+DE\s+CV\b",
+    r"\s+SA\s+DE\s+CV\b",
+    r"\s+S\s*DE\s+CRL\s+DE\s+CV\b",
+    r"\s+SAS\s+DE\s+CV\b",
+    r"\s+SA\b$",
+    r"\s+SAS\b$",
+    r"\s+SC\b$",
+    r"\s+S\s+C\b$",
+    r"\s+S\s+A\b$",
+    r"(\b[A-Z]\b\s*&\s*)+\b[A-Z]\b",
+]
 
-    Elimina tildes, sufijos de razón social (S.A., de R.L., C.V.) y caracteres
-    especiales. Convierte a mayúsculas y colapsa espacios múltiples.
+
+def normaliza_nombre(nombre) -> str:
+    """Normaliza una razón social para poder compararla entre registros.
+
+    Quita acentos y puntuación, convierte ``&`` en ``Y``, y elimina los sufijos
+    de razón social como patrones completos, sin tocar las preposiciones internas
+    del nombre.
 
     Args:
         nombre: Valor de entrada. Si es ``NaN`` devuelve cadena vacía.
 
     Returns:
-        str: Nombre normalizado en mayúsculas, sin acentos ni sufijos legales.
+        str: Nombre normalizado en mayúsculas.
     """
     if pd.isna(nombre):
         return ""
-    x = str(nombre).upper().strip()
-    x = "".join(c for c in unicodedata.normalize("NFKD", x) if not unicodedata.combining(c))
-    x = re.sub(r"\bS\.?\s*A\.?\b", "", x)
-    x = re.sub(r"\bDE\b", "", x)
-    x = re.sub(r"\bR\.?\s*L\.?\b", "", x)
-    x = re.sub(r"\bC\.?\s*V\.?\b", "", x)
-    x = re.sub(r"[^A-Z0-9 ]+", " ", x)
-    x = re.sub(r"\s+", " ", x).strip()
-    return x
+    s = "".join(ch for ch in unicodedata.normalize("NFKD", str(nombre))
+                if not unicodedata.combining(ch)).upper()
+    for ch in '.,;:()"\'':
+        s = s.replace(ch, '')
+    for ch in '-_/':
+        s = s.replace(ch, ' ')
+    s = s.replace('&', ' Y ')
+    for pat in _SUFIJOS_RAZON_SOCIAL:
+        s = re.sub(pat, '', s)
+    s = re.sub(r'[^A-Z0-9\s]', ' ', s)
+    return re.sub(r'\s+', ' ', s).strip()
+
+
+def _orden_tokens(s: str) -> str:
+    """Ordena las palabras alfabéticamente, para neutralizar el orden."""
+    return " ".join(sorted(str(s).split())) if s else ""
+
+
+def similitud_nombres(a: str, b: str) -> float:
+    """Similitud 0-100 entre dos nombres ya normalizados.
+
+    Toma el máximo de cinco comparaciones: directa, con las palabras ordenadas, y
+    tres sobre la intersección de palabras. Así reconoce nombres invertidos
+    (``SAENZ SOTO ENRIQUE`` contra ``ENRIQUE SAENZ SOTO``) y nombres cortos
+    contenidos en uno largo.
+
+    Es **informativa**: no decide exclusiones, solo califica los pares que ya
+    detectó la raíz del RFC. Deliberadamente no lleva el piso de 90 por dos
+    palabras en común que usa el notebook de tableros, porque ahí cualquier par
+    que comparta dos palabras sube a 90 aunque sean clientes distintos.
+
+    Args:
+        a: Primer nombre, ya pasado por :func:`normaliza_nombre`.
+        b: Segundo nombre, ya normalizado.
+
+    Returns:
+        float: Similitud entre 0 y 100, con un decimal.
+    """
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 100.0
+    if a in b or b in a:
+        return 96.0
+    at, bt = set(a.split()), set(b.split())
+    inter = " ".join(sorted(at & bt))
+    comb_a, comb_b = " ".join(sorted(at)), " ".join(sorted(bt))
+    puntajes = [
+        SequenceMatcher(None, a, b).ratio() * 100,
+        SequenceMatcher(None, _orden_tokens(a), _orden_tokens(b)).ratio() * 100,
+        SequenceMatcher(None, inter, comb_a).ratio() * 100 if inter else 0,
+        SequenceMatcher(None, inter, comb_b).ratio() * 100 if inter else 0,
+        SequenceMatcher(None, comb_a, comb_b).ratio() * 100,
+    ]
+    return round(max(puntajes), 1)
+
+
+RFC_FORMATO = re.compile(r'^[A-ZÑ&]{3,4}[0-9]{6}[A-Z0-9]{3}$')
+RFC_GENERICO = re.compile(r'^(XAXX|XEXX|AAXX|XXXX)')
+
+
+def rfc_raiz(rfc):
+    """Raíz del RFC: iniciales + fecha, sin la homoclave completa.
+
+    Devuelve ``None`` cuando el RFC no sirve para identificar: vacío, con el
+    formato equivocado, o genérico (``XAXX...``, ``XEXX...``), que se reparte
+    entre miles de registros sin relación entre sí. ``'Sin RFC registrado'``,
+    el relleno que pone :func:`transform_clientes`, también cae aquí.
+
+    Args:
+        rfc: Valor del campo RFC, tal como viene del stage de clientes.
+
+    Returns:
+        str | None: Los primeros 10 caracteres del RFC limpio, o ``None``.
+    """
+    if pd.isna(rfc):
+        return None
+    x = re.sub(r'[^A-ZÑ&0-9]', '', str(rfc).upper())
+    if not RFC_FORMATO.match(x) or RFC_GENERICO.match(x):
+        return None
+    return x[:10]
+
+
+def dist_homoclave(rfc_a, rfc_b) -> int:
+    """Cuántos caracteres difieren en la parte del RFC que sigue a la raíz.
+
+    La raíz de una persona física es determinista: iniciales del nombre más la
+    fecha de nacimiento. Dos personas distintas con las mismas iniciales y la
+    misma fecha colisionan por diseño — ``López Mejía Alma`` y ``Loera Montoya
+    Alma``, ambas nacidas el 14/04/1974, dan las dos ``LOMA740414``. La homoclave
+    es justamente lo que el SAT asigna para separarlas.
+
+    De ahí la lectura:
+
+    * diferencia de **un** carácter -> el mismo RFC capturado con un error
+    * diferencia de **dos o más**   -> dos RFC realmente distintos
+
+    Args:
+        rfc_a: RFC del candidato, tal como viene del padrón.
+        rfc_b: RFC del registro con el que empata la raíz.
+
+    Returns:
+        int: Número de caracteres distintos. Devuelve ``0`` cuando alguno de los
+            dos no alcanza a tener homoclave, para no descartar por falta de dato.
+    """
+    x = re.sub(r'[^A-ZÑ&0-9]', '', str(rfc_a).upper())
+    y = re.sub(r'[^A-ZÑ&0-9]', '', str(rfc_b).upper())
+    if len(x) < 11 or len(y) < 11:
+        return 0
+    hx, hy = x[10:], y[10:]
+    n = min(len(hx), len(hy))
+    return sum(1 for i in range(n) if hx[i] != hy[i]) + abs(len(hx) - len(hy))
 
 
 def _filtrar_renta_por_novedad(
@@ -1566,6 +1689,16 @@ def _filtrar_renta_por_novedad(
     fecha_ini,
 ) -> pd.DataFrame:
     """Descarta usuarios de renta que tienen renovaciones previas al periodo.
+
+    NOTA: con el ancla por ``USUARIO_ID`` de
+    :func:`extracts.extract_clientes_nuevos_renta` este filtro quedó
+    prácticamente redundante — un cobro pagado previo es una condición más
+    fuerte que una ``'Renovación'`` previa. Se conserva como red de seguridad.
+
+    Su límite conocido, y la razón por la que no bastaba: solo mira movimientos
+    ``'Renovación'`` (``TIPO='R'``), ignorando ``'Activación'`` y
+    ``'Reactivación'`` anteriores. Un cliente anual que activó en junio y no ha
+    renovado todavía pasaba este filtro sin problema.
 
     Versión vectorizada de la lógica ``es_usuario_nuevo`` del notebook.
     Un usuario se considera existente si alguna de sus suscripciones de tipo
@@ -1635,7 +1768,15 @@ def _clasificar_modalidades(
     dfs = []
 
     if not df_venta_raw.empty:
-        venta = df_venta_raw.drop_duplicates('USUARIO_ID').copy()
+        # CORRECCIÓN: orden explícito antes de deduplicar. Sin él, el
+        # drop_duplicates conservaba la fila que Firebird devolviera primero,
+        # y la fecha asignada era indeterminista entre corridas.
+        venta = (
+            df_venta_raw
+            .sort_values(['USUARIO_ID', 'FECHA_PROG'], kind='mergesort')
+            .drop_duplicates('USUARIO_ID', keep='first')
+            .copy()
+        )
         venta = venta.rename(columns={'FECHA_PROG': 'FECHA'})
         venta['MODALIDAD'] = venta['USUARIO_ID'].map(
             lambda uid: 'Mixto' if uid in mixtos else 'Tradicional'
@@ -1643,9 +1784,15 @@ def _clasificar_modalidades(
         dfs.append(venta[['USUARIO_ID', 'DISTRIBUIDOR_ID', 'FECHA', 'MODALIDAD']])
 
     if not df_renta_raw.empty:
-        renta = df_renta_raw[
-            ~df_renta_raw['USUARIO_ID'].isin(ids_venta)
-        ].drop_duplicates('USUARIO_ID').copy()
+        # CORRECCIÓN: mismo orden explícito. Con el ancla por USUARIO_ID de
+        # extract_clientes_nuevos_renta ya llega una sola fila por usuario,
+        # así que esto es red de seguridad, no la defensa principal.
+        renta = (
+            df_renta_raw[~df_renta_raw['USUARIO_ID'].isin(ids_venta)]
+            .sort_values(['USUARIO_ID', 'FECHA_COBRO'], kind='mergesort')
+            .drop_duplicates('USUARIO_ID', keep='first')
+            .copy()
+        )
         renta = renta.rename(columns={'FECHA_COBRO': 'FECHA'})
         renta['MODALIDAD'] = 'Suscripción'
         dfs.append(renta[['USUARIO_ID', 'DISTRIBUIDOR_ID', 'FECHA', 'MODALIDAD']])
@@ -1659,44 +1806,148 @@ def _clasificar_modalidades(
 def _buscar_historial_nombre(
     df_candidatos: pd.DataFrame,
     clientes_stage: pd.DataFrame,
+    valor_mod_stage: pd.DataFrame = None,
+    modulos_renta_stage: pd.DataFrame = None,
 ) -> pd.DataFrame:
-    """Verifica si el nombre del candidato ya existe en el historial de clientes.
+    """Detecta candidatos que ya existían en el padrón con otro ``USUARIO_ID``.
 
-    Normaliza los nombres con :func:`normaliza_nombre` y cuenta cuántas veces
-    aparece ese nombre en ``clientes_stage``. Si el conteo es ``>= 2`` significa
-    que el nombre ya existía antes (el propio cliente más al menos otro registro),
-    por lo que se marca como ``existe_en_hist = True``.
+    Combina dos señales:
+
+    1. **Razón social normalizada repetida** (el criterio original). Si el nombre
+       normalizado aparece dos o más veces en ``clientes_stage``, se marca.
+    2. **Raíz de RFC compartida** con exactamente un registro más, y que ese otro
+       registro muestre actividad. Es la señal que agarra los re-registros reales,
+       donde el nombre cambió tanto que la comparación textual no los une.
 
     Args:
         df_candidatos (pd.DataFrame): DataFrame con al menos ``USUARIO_ID``.
-        clientes_stage (pd.DataFrame): Stage de clientes con columnas
-            ``USUARIO_ID``, ``CLIENTE``.
+        clientes_stage (pd.DataFrame): Stage de clientes con ``USUARIO_ID``,
+            ``CLIENTE`` y, si está disponible, ``RFC``.
+        valor_mod_stage (pd.DataFrame): Stage de valor de módulo. Se usa solo
+            para comprobar que el registro pareado tiene actividad real.
+        modulos_renta_stage (pd.DataFrame): Stage de módulos de suscripción,
+            con el mismo propósito.
 
     Returns:
-        pd.DataFrame: ``df_candidatos`` con la columna ``existe_en_hist`` (bool)
-            añadida.
+        pd.DataFrame: ``df_candidatos`` con ``existe_en_hist`` (bool),
+            ``motivo_existe`` (str), ``usuario_id_previo`` y ``similitud_nombre``.
     """
     df = df_candidatos.copy()
+    hist = clientes_stage.drop_duplicates('USUARIO_ID').copy()
 
-    nombre_map = clientes_stage.drop_duplicates('USUARIO_ID').set_index('USUARIO_ID')['CLIENTE'].to_dict()
-    df['_nombre_cand'] = df['USUARIO_ID'].map(nombre_map)
-    df['_k'] = df['_nombre_cand'].map(normaliza_nombre)
+    # ---------- Señal 1: razón social normalizada repetida (criterio original) ----------
+    hist['_k_nom'] = hist['CLIENTE'].map(normaliza_nombre)
+    conteo_nom = hist[hist['_k_nom'] != ''].groupby('_k_nom').size()
 
-    hist = clientes_stage.copy()
-    hist['_k'] = hist['CLIENTE'].map(normaliza_nombre)
+    nombre_map = hist.set_index('USUARIO_ID')['CLIENTE'].to_dict()
+    df['_nombre'] = df['USUARIO_ID'].map(nombre_map)
+    df['_k_nom'] = df['_nombre'].map(normaliza_nombre)
+    df['_por_nombre'] = df['_k_nom'].map(conteo_nom).fillna(0).astype(int) >= 2
 
-    hist_counts = (
-        hist[hist['_k'] != '']
-        .groupby('_k')
-        .size()
-        .reset_index(name='_conteo')
+    # Con quién empata el nombre. La señal por sí sola solo cuenta repeticiones;
+    # sin esto el reporte dice "ya existía" sin decir como quién, que es justo lo
+    # que hace falta para revisar la exclusión a mano.
+    df['_previo_nom'] = pd.NA
+    df['_otros_mismo_nombre'] = ''
+    claves = set(df.loc[df['_por_nombre'], '_k_nom'])
+    if claves:
+        grupos = hist[hist['_k_nom'].isin(claves)].groupby('_k_nom')['USUARIO_ID'].apply(list)
+        unico, todos = {}, {}
+        for clave, ids in grupos.items():
+            for uid in ids:
+                otros = [i for i in ids if i != uid]
+                todos[uid] = ", ".join(str(i) for i in sorted(otros))
+                # Solo se nombra un previo cuando no hay ambigüedad. Un grupo de
+                # tres o más suele ser una organización con sucursales, no un
+                # re-registro, y elegir uno sería inventar una relación.
+                if len(otros) == 1:
+                    unico[uid] = otros[0]
+        df['_previo_nom'] = df['USUARIO_ID'].map(unico)
+        df['_otros_mismo_nombre'] = df['USUARIO_ID'].map(todos).fillna('')
+
+    # ---------- Señal 2: raíz de RFC compartida con UN solo registro anterior ----------
+    # El RFC se captura con errores en la homoclave, así que dos registros del mismo
+    # cliente rara vez comparten el RFC completo pero sí su raíz (iniciales + fecha).
+    #
+    # La cardinalidad del grupo es lo que separa los dos fenómenos:
+    #   grupo de 2       -> el mismo cliente dado de alta dos veces
+    #   grupo de 3 o más -> una organización con sucursales o delegaciones, que
+    #                       comparten raíz de RFC pero son clientes distintos
+    #                       (p. ej. las 8 delegaciones de Cruz Roja Mexicana).
+    if 'RFC' in hist.columns:
+        hist['_k_rfc'] = hist['RFC'].map(rfc_raiz)
+        con_rfc = hist[hist['_k_rfc'].notna()]
+        tam_grupo = con_rfc.groupby('_k_rfc')['USUARIO_ID'].transform('size')
+        pares = con_rfc[tam_grupo == 2]
+
+        # Cada registro del par apunta al otro: da igual cuál ID se creó primero,
+        # porque la historia del cliente puede estar repartida entre los dos.
+        #
+        # Compartir la raíz del RFC no basta: el otro registro tiene que demostrar
+        # que el cliente ya existía. Sin esta condición se excluyen altas duplicadas
+        # que nunca se usaron, y el cliente no se cuenta en ningún mes.
+        con_actividad = set()
+        if valor_mod_stage is not None and not valor_mod_stage.empty:
+            con_actividad |= set(valor_mod_stage['USUARIO_ID'].unique())
+        if modulos_renta_stage is not None and not modulos_renta_stage.empty:
+            con_actividad |= set(modulos_renta_stage['USUARIO_ID'].dropna().unique())
+
+        previo = {}
+        for _, grupo in pares.groupby('_k_rfc')['USUARIO_ID']:
+            a, b = sorted(grupo.tolist())
+            if b in con_actividad:
+                previo[a] = b
+            if a in con_actividad:
+                previo[b] = a
+
+        # Compartir la raíz no basta cuando la homoclave dice que son dos RFC
+        # distintos: ahí la colisión es la esperada entre dos contribuyentes con
+        # las mismas iniciales y la misma fecha, y hace falta que el nombre lo
+        # respalde. Ver :func:`dist_homoclave`.
+        rfc_de = hist.set_index('USUARIO_ID')['RFC'].to_dict()
+        descartados_por_homoclave = set()
+        for uid, par in previo.items():
+            if dist_homoclave(rfc_de.get(uid), rfc_de.get(par)) < 2:
+                continue
+            sim = similitud_nombres(normaliza_nombre(nombre_map.get(uid, '')),
+                                    normaliza_nombre(nombre_map.get(par, '')))
+            if sim < 90:
+                descartados_por_homoclave.add(uid)
+        for uid in descartados_por_homoclave:
+            previo.pop(uid, None)
+
+        df['_previo_rfc'] = df['USUARIO_ID'].map(previo)
+        df['_por_rfc'] = df['_previo_rfc'].notna()
+    else:
+        df['_previo_rfc'] = pd.NA
+        df['_por_rfc'] = False
+
+    # ---------- Resultado ----------
+    df['existe_en_hist'] = df['_por_nombre'] | df['_por_rfc']
+    df['motivo_existe'] = np.select(
+        [df['_por_nombre'] & df['_por_rfc'], df['_por_nombre'], df['_por_rfc']],
+        ['razón social y RFC', 'razón social repetida', 'raíz de RFC compartida'],
+        default='',
     )
+    # El previo sale del RFC cuando esa señal disparó; si no, del nombre. Llenarlo
+    # no cambia a quién se excluye: 'existe_en_hist' ya quedó decidido arriba.
+    df['usuario_id_previo'] = df['_previo_rfc']
+    faltan = df['usuario_id_previo'].isna()
+    df.loc[faltan, 'usuario_id_previo'] = df.loc[faltan, '_previo_nom']
+    df['otros_mismo_nombre'] = df['_otros_mismo_nombre']
 
-    df = df.merge(hist_counts, on='_k', how='left')
-    df['_conteo'] = df['_conteo'].fillna(0).astype(int)
-    df['existe_en_hist'] = df['_conteo'] >= 2
+    # Score informativo del par detectado por RFC. Solo se calcula sobre esos
+    # pares (una decena por corrida), no contra el padrón completo: cruzar todos
+    # contra todos serían 61 millones de comparaciones y casi dos horas.
+    df['similitud_nombre'] = [
+        similitud_nombres(normaliza_nombre(nombre_map.get(u, '')),
+                          normaliza_nombre(nombre_map.get(p, '')))
+        if pd.notna(p) else pd.NA
+        for u, p in zip(df['USUARIO_ID'], df['usuario_id_previo'])
+    ]
 
-    return df.drop(columns=['_k', '_nombre_cand', '_conteo'])
+    return df.drop(columns=['_nombre', '_k_nom', '_por_nombre', '_previo_rfc', '_por_rfc',
+                            '_previo_nom', '_otros_mismo_nombre'])
 
 
 def _calcular_licenciamiento(
@@ -2029,8 +2280,12 @@ def transform_clientes_nuevos(
         print('No se encontraron candidatos a clientes nuevos.')
         return pd.DataFrame()
 
-    # 3. Buscar historial por nombre
-    df_candidatos = _buscar_historial_nombre(df_candidatos, clientes_stage)
+    # 3. Buscar historial por nombre y por raíz de RFC.
+    #    Los stages de licenciamiento entran aquí solo como evidencia de que el
+    #    registro pareado por RFC tuvo actividad real.
+    df_candidatos = _buscar_historial_nombre(
+        df_candidatos, clientes_stage, valor_mod_stage, modulos_renta_stage
+    )
 
     # 4. Calcular licenciamiento desde stages
     df_candidatos = _calcular_licenciamiento(
@@ -2100,25 +2355,29 @@ def clientes_nuevos_enriquecido(
     fecha_fin,
 ) -> pd.DataFrame:
     
-    # Filtro para suscripciones no AG
-    suscr_no_ag = (
+    # Solo suscripciones de Módulos: es el ERP, que es lo que define al cliente nuevo.
+    # Microsip Go, Microsip Server, SICS, Facturador en Línea e integración bancaria son
+    # servicios complementarios y contaminaban tanto la frecuencia como el valor cobrado.
+    # Filtrar por lo que sí se quiere, en vez de excluir 'AG', deja de depender de que ese
+    # código llegue sin traducir desde el CASE de extract_suscripciones.
+    suscr_modulos = (
     suscripciones_stage
-    .loc[suscripciones_stage['TIPO_SUSCRIPCION'].ne('AG'),
+    .loc[suscripciones_stage['TIPO_SUSCRIPCION'].eq('Módulos'),
          ['USUARIO_ID', 'SUSCRIPCION_ID', 'CANDADO_ID', 'ESTATUS_SUSCRIPCION', 'FRECUENCIA','TIPO_SUSCRIPCION', 'FECHA_ACTIVACION', 'IMPORTE_SUSCRIPCION']]
     .set_index('SUSCRIPCION_ID')
     )
 
-    suscr_no_ag['FRECUENCIA'] = suscr_no_ag['FRECUENCIA'].str.strip()
+    suscr_modulos['FRECUENCIA'] = suscr_modulos['FRECUENCIA'].str.strip()
 
     # ----------------------------- Agregar la frecuencia del cliente -------------------
     usuarios_con_activo = (
-        suscr_no_ag.groupby('USUARIO_ID')['ESTATUS_SUSCRIPCION']
+        suscr_modulos.groupby('USUARIO_ID')['ESTATUS_SUSCRIPCION']
         .transform(lambda x: (x == 'Activa').any())
     )
 
     # Filtrar por activas o cualquier otro estatus
-    df_filtrado = suscr_no_ag[
-        (usuarios_con_activo & (suscr_no_ag['ESTATUS_SUSCRIPCION'] == 'Activa')) |
+    df_filtrado = suscr_modulos[
+        (usuarios_con_activo & (suscr_modulos['ESTATUS_SUSCRIPCION'] == 'Activa')) |
         (~usuarios_con_activo)
     ]
 
@@ -2146,28 +2405,40 @@ def clientes_nuevos_enriquecido(
     movtos['FECHA_COBRO'] = pd.to_datetime(movtos['FECHA_COBRO'], errors='coerce')
     movtos['IMPORTE'] = pd.to_numeric(movtos['IMPORTE'], errors='coerce').fillna(0.0)
 
+    # Cuando el cobro se factura de forma agrupada, la fila del cliente trae FECHA_COBRO
+    # vacía y la fecha vive en el movimiento agrupador. Sin resolverla, esos cobros no se
+    # suman y el cliente puede quedar en cero. Es el mismo criterio que usa el ancla en
+    # extract_clientes_nuevos_renta.
+    fecha_del_agrupador = (
+        movtos.drop_duplicates('MOVTO_RENTA_ID')
+        .set_index('MOVTO_RENTA_ID')['FECHA_COBRO']
+    )
+    movtos['FECHA_COBRO_EFECTIVA'] = movtos['FECHA_COBRO'].fillna(
+        movtos['MOVTO_RENTA_AGRUPADOR_ID'].map(fecha_del_agrupador)
+    )
+
     mask = (
         movtos['ESTATUS_CONCILIACION'].str.lower().eq('conciliado')
-        & movtos['FECHA_COBRO'].notna()
-        & movtos['SUSCRIPCION_ID'].isin(suscr_no_ag.index)
+        & movtos['FECHA_COBRO_EFECTIVA'].notna()
+        & movtos['SUSCRIPCION_ID'].isin(suscr_modulos.index)
     )
 
     # Filtro por fecha inicial
     if fecha_ini is not None:
         fecha_ini = pd.to_datetime(fecha_ini)
-        mask &= movtos['FECHA_COBRO'].ge(fecha_ini)
+        mask &= movtos['FECHA_COBRO_EFECTIVA'].ge(fecha_ini)
 
     # Filtro por fecha final inclusiva
     if fecha_fin is not None:
         fecha_fin = pd.to_datetime(fecha_fin) + pd.Timedelta(days=1)
-        mask &= movtos['FECHA_COBRO'].lt(fecha_fin)
+        mask &= movtos['FECHA_COBRO_EFECTIVA'].lt(fecha_fin)
 
     # Movimientos válidos
     movtos_valor = movtos.loc[mask, ['SUSCRIPCION_ID', 'IMPORTE']].copy()
 
-    # Agregar USUARIO_ID desde suscr_no_ag
+    # Agregar USUARIO_ID desde suscr_modulos
     movtos_valor = movtos_valor.join(
-        suscr_no_ag[['USUARIO_ID']],
+        suscr_modulos[['USUARIO_ID']],
         on='SUSCRIPCION_ID',
         how='left'
     )
@@ -2210,18 +2481,20 @@ def clientes_nuevos_enriquecido(
     condiciones_valor = [
         # 1) Menor que $20,000 pesos
         (valor < 20000),
+        # CORRECCIÓN: cotas contiguas. Con <= 49999 un valor de 49 999.50 no
+        # entraba en ningún rango y caía en 'No aplica'.
         # 2) Entre $20,000 y $49,999 pesos
-        (valor >= 20000) & (valor <= 49999),
+        (valor >= 20000) & (valor < 50000),
         # 3) Entre $50,000 y $99,999 pesos
-        (valor >= 50000) & (valor <= 99999),
+        (valor >= 50000) & (valor < 100000),
         # 4) Entre $100,000 y $149,999 pesos
-        (valor >= 100000) & (valor <= 149999),
+        (valor >= 100000) & (valor < 150000),
         # 5) Entre $150,000 y $199,999 pesos
-        (valor >= 150000) & (valor <= 199999),
+        (valor >= 150000) & (valor < 200000),
         # 6) Entre $200,000 y $299,999 pesos
-        (valor >= 200000) & (valor <= 299999),
+        (valor >= 200000) & (valor < 300000),
         # 7) Entre $300,000 y $399,999 pesos
-        (valor >= 300000) & (valor <= 399999),
+        (valor >= 300000) & (valor < 400000),
         # 8) Mayor que $400,000
         (valor >= 400000),
     ]
@@ -2294,8 +2567,10 @@ def clientes_nuevos_enriquecido(
         (valor_generado < 20000),
         # 4) $20k-$50k
         (valor_generado < 50000),
+        # CORRECCIÓN: >= en vez de >. Un valor exacto de 50 000 no entraba en
+        # ningún rango y caía en 'No aplica'.
         # 8) > $50k
-        (valor_generado > 50000),
+        (valor_generado >= 50000),
     ]
 
     # --- Valores para cada condición
