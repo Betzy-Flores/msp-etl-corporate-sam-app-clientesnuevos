@@ -42,6 +42,7 @@ import extracts
 import transformations
 import boto3
 import load
+import clientes_nuevos_servicios
 from config import Config
 from transformations import PersDesempenoDistribuidores
 
@@ -325,6 +326,162 @@ def run_clientes_nuevos(args) -> None:
         f"particiones escritas {total_escritos}/{len(meses_unicos)}"
     )
 
+def cns_local_path_for_month(local_dir: str, ms: pd.Timestamp) -> str:
+    """Ruta local de la partición mensual de Clientes Nuevos de Servicios.
+
+    Misma estructura Hive que :func:`cn_local_path_for_month`, con su propio
+    nombre de archivo.
+    """
+    return os.path.join(
+        local_dir,
+        f"year={ms.year}",
+        f"month={ms.month:02d}",
+        "ClientesNuevosServicios.csv.gz"
+    )
+
+
+def cns_s3_key_for_month(prefix: str, ms: pd.Timestamp) -> str:
+    """Clave S3 de la partición mensual de Clientes Nuevos de Servicios.
+
+    Misma estructura Hive que :func:`cn_s3_key_for_month`, con su propio
+    nombre de archivo.
+    """
+    return (
+        f"{prefix.rstrip('/')}/"
+        f"year={ms.year}/"
+        f"month={ms.month:02d}/"
+        "ClientesNuevosServicios.csv.gz"
+    )
+
+
+def run_clientes_nuevos_servicios(args) -> None:
+    """Ejecuta el ETL de Clientes Nuevos de Servicios Complementarios.
+
+    Es **independiente** de :func:`run_clientes_nuevos` (Módulos): no lo llama,
+    no comparte su salida y escribe en su propio prefijo. Reutiliza los mismos
+    stages base (clientes, suscripciones, movimientos de renta, partners) solo
+    como lectura. La lógica está en :mod:`clientes_nuevos_servicios`.
+
+    El reporte se particiona por el mes de ``fecha_nuevo_sc``.
+
+    Args:
+        args (argparse.Namespace): Campos relevantes:
+
+            - ``cns_start`` / ``cns_end`` (str): Periodo ``YYYY-MM-DD`` (inclusive).
+            - ``cns_distribuidor`` (int): ID del distribuidor (``0`` = global).
+            - ``cns_arbol_completo`` (bool): Si ``True`` incluye la jerarquía completa.
+            - ``cns_excluir_distribuidor`` (int): ID a excluir (default ``7476``).
+            - ``cns_output`` (str): ``"s3"`` o ``"local"``.
+            - ``cns_bucket`` / ``cns_prefix``: Destino en S3.
+            - ``cns_local_dir``: Destino local.
+    """
+
+    # Validación de fechas
+    if not args.cns_start or not args.cns_end:
+        print("❗ Debes indicar --cns-start y --cns-end")
+        return
+
+    # Validación de salida
+    if args.cns_output == "s3":
+        if not args.cns_bucket or not args.cns_prefix:
+            print("❗ Modo S3 requiere --cns-bucket y --cns-prefix")
+            return
+    elif args.cns_output == "local":
+        if not args.cns_local_dir:
+            print("❗ Modo local requiere --cns-local-dir")
+            return
+    else:
+        print("❗ --cns-output debe ser 's3' o 'local'")
+        return
+
+    fecha_ini = datetime.strptime(args.cns_start, "%Y-%m-%d").date()
+    fecha_fin = datetime.strptime(args.cns_end, "%Y-%m-%d").date()
+    id_distribuidor = args.cns_distribuidor or 0
+    obtener_arbol = args.cns_arbol_completo
+    excluir_id = args.cns_excluir_distribuidor or 7476
+
+    print(
+        f"Extrayendo clientes nuevos de servicios: {fecha_ini} → {fecha_fin} "
+        f"| dist={id_distribuidor} | arbol={obtener_arbol}"
+    )
+
+    # Extracciones específicas de Servicios
+    ancla = clientes_nuevos_servicios.extract_ancla_servicios()
+    suscr_servicios = clientes_nuevos_servicios.extract_suscripciones_servicios()
+    relacion_modulos = clientes_nuevos_servicios.extract_relacion_modulos()
+    eventos_modulos = clientes_nuevos_servicios.extract_eventos_modulos()
+    distribuidores = clientes_nuevos_servicios.extract_distribuidores_filtro(
+        id_distribuidor, obtener_arbol
+    )
+
+    # Stages reutilizables (solo lectura)
+    clientes_stage = transformations.transform_clientes_msp(
+        extracts.extract_clientes_msp()
+    )
+    suscripciones_stage = transformations.transform_suscripciones_msp(
+        extracts.extract_suscripciones()
+    )
+    movtos_renta_stage = transformations.transform_movs_suscripciones_msp(
+        extracts.extract_mov_suscripciones()
+    )
+    partners_stage = transformations.transform_partners_msp(
+        extracts.extract_partners()
+    )
+
+    # Transformación
+    df_cns = clientes_nuevos_servicios.transform_clientes_nuevos_servicios(
+        ancla=ancla,
+        suscripciones_servicios=suscr_servicios,
+        clientes_stage=clientes_stage,
+        suscripciones_stage=suscripciones_stage,
+        movtos_renta_stage=movtos_renta_stage,
+        partners_stage=partners_stage,
+        fecha_ini=fecha_ini,
+        fecha_fin=fecha_fin,
+        relacion_modulos=relacion_modulos,
+        eventos_modulos=eventos_modulos,
+        excluir_distribuidor_id=excluir_id,
+        distribuidores=distribuidores,
+    )
+
+    # =====================================================
+    # PARTICIONADO Y CARGA
+    # =====================================================
+
+    if df_cns.empty:
+        print("Sin datos de Clientes Nuevos de Servicios para el periodo indicado.")
+        return
+
+    mes_particion = pd.to_datetime(df_cns["fecha_nuevo_sc"]).dt.to_period("M")
+    meses_unicos = sorted(mes_particion.unique())
+
+    s3 = (
+        load.get_s3_client(region_name=AWS_REGION)
+        if args.cns_output == "s3"
+        else None
+    )
+
+    total_escritos = 0
+    for periodo in meses_unicos:
+        ms = periodo.to_timestamp()
+        df_mes = df_cns[mes_particion == periodo]
+
+        if args.cns_output == "local":
+            path = cns_local_path_for_month(args.cns_local_dir, ms)
+            load.save_df_csv_gz_local(df_mes, path)
+        else:
+            key = cns_s3_key_for_month(args.cns_prefix, ms)
+            load.upload_df_as_csv_gz(s3, df_mes, args.cns_bucket, key)
+
+        total_escritos += 1
+
+    destino = "S3" if args.cns_output == "s3" else "LOCAL"
+    print(
+        f"✔ Clientes Nuevos de Servicios ({destino}): "
+        f"particiones escritas {total_escritos}/{len(meses_unicos)}"
+    )
+
+
 def run_desempeno_mercado_nuevo(args) -> None:
     """Ejecuta el ETL del dataset ``DesempenoMercadoNuevo`` particionado por mes.
 
@@ -472,6 +629,13 @@ def main() -> None:
 
     El dataset especial ``DesempenoMercadoNuevo`` requiere los parámetros
     ``--dmn-*`` y genera particiones mensuales de indicadores de mercado nuevo.
+
+    El dataset especial ``ClientesNuevosServicios`` (Clientes Nuevos de Servicios
+    Complementarios) requiere los parámetros ``--cns-*``, solo corre si se pide en
+    ``--datasets`` y es independiente de ``ClientesNuevos`` (Módulos). Escribe una
+    partición por mes de ``fecha_nuevo_sc`` en ``raw/ClientesNuevosServicios/``.
+    Se corre un mes a la vez, porque ``valor_real`` suma los cobros de todo el rango.
+    Ver :func:`run_clientes_nuevos_servicios`.
     """
     parser = argparse.ArgumentParser(
         description="Pipeline ETL MicroSIP → S3. Extrae datos de Firebird, "
@@ -550,6 +714,59 @@ def main() -> None:
         type=str,
         default="loads_local/ClientesNuevos",
         help="Directorio local para exportar Clientes Nuevos"
+    )
+
+    # --- Parámetros del dataset ClientesNuevosServicios ---
+    parser.add_argument(
+        "--cns-start",
+        type=str,
+        help="Fecha de inicio del reporte de Clientes Nuevos de Servicios (YYYY-MM-DD)"
+    )
+    parser.add_argument(
+        "--cns-end",
+        type=str,
+        help="Fecha de fin del reporte de Clientes Nuevos de Servicios (YYYY-MM-DD)"
+    )
+    parser.add_argument(
+        "--cns-distribuidor",
+        type=int,
+        default=0,
+        help="ID del distribuidor para Clientes Nuevos de Servicios (0 = global, sin filtro)"
+    )
+    parser.add_argument(
+        "--cns-arbol-completo",
+        action="store_true",
+        help="Incluir árbol completo del distribuidor en Clientes Nuevos de Servicios"
+    )
+    parser.add_argument(
+        "--cns-excluir-distribuidor",
+        type=int,
+        default=7476,
+        help="ID del distribuidor a excluir en Clientes Nuevos de Servicios (default: 7476)"
+    )
+    parser.add_argument(
+        "--cns-output",
+        type=str,
+        choices=["s3", "local"],
+        default="local",
+        help="Destino de salida de Clientes Nuevos de Servicios: 's3' o 'local'"
+    )
+    parser.add_argument(
+        "--cns-bucket",
+        type=str,
+        help="Bucket S3 para Clientes Nuevos de Servicios"
+    )
+    parser.add_argument(
+        "--cns-prefix",
+        type=str,
+        default="raw/ClientesNuevosServicios",
+        help="Prefijo S3 para Clientes Nuevos de Servicios"
+    )
+    parser.add_argument(
+        "--cns-local-dir",
+        type=str,
+        default="loads_local/ClientesNuevosServicios",
+        help="Directorio local para exportar Clientes Nuevos de Servicios"
     )
 
     # --- Parámetros del dataset DesempenoMercadoNuevo ---
@@ -644,6 +861,13 @@ def main() -> None:
         print("Iniciando ETL de Clientes Nuevos…")
         run_clientes_nuevos(args)
         print("✔ ETL Clientes Nuevos completado.")
+
+    # Ejecutar el dataset especial ClientesNuevosServicios si fue solicitado.
+    # Independiente de ClientesNuevos (Módulos): pueden pedirse juntos o por separado.
+    if selected and "ClientesNuevosServicios" in selected:
+        print("Iniciando ETL de Clientes Nuevos de Servicios Complementarios…")
+        run_clientes_nuevos_servicios(args)
+        print("✔ ETL Clientes Nuevos de Servicios completado.")
 
     # Ejecutar el dataset especial DesempenoMercadoNuevo si fue solicitado
     if selected and "DesempenoMercadoNuevo" in selected:

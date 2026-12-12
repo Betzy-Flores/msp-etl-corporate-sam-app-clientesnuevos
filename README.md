@@ -58,6 +58,9 @@ s3://<bucket>/
     ├── Candados/Candados.csv.gz
     ├── MovSuscripciones/MovSuscripciones.csv.gz
     ├── ...
+    ├── ClientesNuevosServicios/
+    │   └── year=2026/
+    │       └── month=01/ClientesNuevosServicios.csv.gz
     └── desempeno_mercado/
         └── year=2025/
             └── month=01/desempeno.csv.gz
@@ -80,6 +83,7 @@ msp-etl-corporate-sam-app/
     ├── extracts.py        # 14 funciones de extracción SQL → DataFrame
     ├── transformations.py # 14 funciones de transformación + clases de análisis
     ├── load.py            # Carga a S3 / disco local como CSV.GZ
+    ├── clientes_nuevos_servicios.py # Extract y transform de Clientes Nuevos de Servicios Complementarios
     └── situacional.py     # Script de análisis situacional periódico
 ```
 
@@ -104,6 +108,7 @@ msp-etl-corporate-sam-app/
 | `DetalleClienteSuscripciones` | KPIs de actividad (activaciones, renovaciones, tipo de usuario) |
 | `MovCandados` | Movimientos físicos y remotos de candados |
 | `DesempenoMercadoNuevo` | Indicadores mensuales de mercado nuevo por Partner (**particionado**) |
+| `ClientesNuevosServicios` | Clientes nuevos de servicios complementarios (Microsip Go, Microsip Server, SICS, Facturador en Línea, Integración bancaria): primer pago de un servicio en toda su historia (**particionado**, solo con `--datasets`) |
 
 ---
 
@@ -234,7 +239,34 @@ python main.py --datasets "DesempenoMercadoNuevo" \
     --dmn-start 2025-01-01 --dmn-end 2025-12-31 --dmn-dry-run
 ```
 
+### Clientes Nuevos de Servicios Complementarios
+
+Métrica independiente de Clientes Nuevos de Módulos: no lo modifica ni se mezcla con él. Solo corre si se pide
+con `--datasets`. Las reglas están en `REGLAS_Clientes_Nuevos_Servicios.md`.
+
+```bash
+# Un mes a S3 (proceso mensual)
+python main.py --datasets "ClientesNuevosServicios" \
+    --cns-start 2026-11-01 --cns-end 2026-11-30 \
+    --cns-output s3 --cns-bucket appco-data-raw-bucket-prod
+
+# Local (por defecto), para revisar antes de subir
+python main.py --datasets "ClientesNuevosServicios" \
+    --cns-start 2026-11-01 --cns-end 2026-11-30
+```
+
+- Escribe una partición por mes de `fecha_nuevo_sc` en `raw/ClientesNuevosServicios/year=AAAA/month=MM/ClientesNuevosServicios.csv.gz`.
+- **Corre un mes a la vez.** `valor_real` suma los cobros conciliados de servicios de **todo el rango** de la corrida.
+  Con un rango de varios meses, cada partición acumularía los cobros de todo el rango.
+- Después de subir, corre el Glue Crawler para que registre la partición nueva. El crawler registra las
+  particiones nuevas, pero **no cambia las columnas** de la tabla (`UpdateBehavior=LOG`: solo anota el cambio
+  en el log). Si cambian las columnas, sigue el procedimiento de §12 de `REGLAS_Clientes_Nuevos_Servicios.md`.
+- `listado_servicios` va separado por `" / "`, nunca por coma: el crawler lee los CSV sin respetar comillas.
+
 ### Iniciar el Glue Crawler al finalizar
+
+> ⚠️ Sin `--datasets`, `main.py` corre y sube primero los 14 datasets base. Para solo arrancar el crawler usa la
+> consola de Glue o `aws glue start-crawler --name infra-dev-analitica-raw-crawler --region us-west-2`.
 
 ```bash
 python main.py --datasets "Clientes,Candados" --start-crawler
@@ -266,6 +298,15 @@ python main.py --help
 | `--dmn-regional` | Calcula la columna `Zona` |
 | `--dmn-skip-existing` | Omite particiones ya existentes |
 | `--dmn-dry-run` | Simula sin escribir ningún archivo |
+| `--cns-start` | Fecha de inicio para ClientesNuevosServicios (`YYYY-MM-DD`, inclusive) |
+| `--cns-end` | Fecha de fin para ClientesNuevosServicios (`YYYY-MM-DD`, inclusive) |
+| `--cns-distribuidor` | ID del distribuidor (`0` = global, por defecto) |
+| `--cns-arbol-completo` | Incluye toda la jerarquía del distribuidor |
+| `--cns-excluir-distribuidor` | Distribuidor a excluir del reporte (por defecto: `7476`, casa matriz) |
+| `--cns-output` | Destino: `s3` o `local` (por defecto: `local`) |
+| `--cns-bucket` | Bucket S3 destino (requiere `--cns-output s3`) |
+| `--cns-prefix` | Prefijo S3 (por defecto: `raw/ClientesNuevosServicios`) |
+| `--cns-local-dir` | Directorio local base (por defecto: `loads_local/ClientesNuevosServicios`) |
 
 ---
 

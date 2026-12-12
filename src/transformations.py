@@ -1553,6 +1553,9 @@ _SUFIJOS_RAZON_SOCIAL = [
 ]
 
 
+# ATENCIÓN: función compartida. La usan Clientes Nuevos de Módulos y Clientes Nuevos
+# de Servicios Complementarios (filtro de re-registros por razón social). Un cambio
+# aquí altera el resultado de ambos reportes; valida los dos antes de modificarla.
 def normaliza_nombre(nombre) -> str:
     """Normaliza una razón social para poder compararla entre registros.
 
@@ -1803,6 +1806,13 @@ def _clasificar_modalidades(
     return pd.concat(dfs, ignore_index=True)
 
 
+# ATENCIÓN: función compartida. La usan Clientes Nuevos de Módulos y Clientes Nuevos
+# de Servicios Complementarios. Servicios pasa en ``modulos_renta_stage`` un DataFrame
+# con solo ``USUARIO_ID`` (clientes con algún pago de servicios) y ``None`` en
+# ``valor_mod_stage``: de esos dos parámetros solo se usa la columna ``USUARIO_ID`` como
+# conjunto de cuentas "con actividad". Si cambias esa forma de uso, o las columnas de
+# salida (existe_en_hist, motivo_existe, usuario_id_previo, otros_mismo_nombre,
+# similitud_nombre), valida también el reporte de Servicios.
 def _buscar_historial_nombre(
     df_candidatos: pd.DataFrame,
     clientes_stage: pd.DataFrame,
@@ -1931,7 +1941,13 @@ def _buscar_historial_nombre(
     )
     # El previo sale del RFC cuando esa señal disparó; si no, del nombre. Llenarlo
     # no cambia a quién se excluye: 'existe_en_hist' ya quedó decidido arriba.
-    df['usuario_id_previo'] = df['_previo_rfc']
+    # Se pasa a object antes de rellenar. Si ningún candidato coincidió por RFC la
+    # columna queda float64 (puros NaN), y si tampoco hubo nombres repetidos
+    # '_previo_nom' es pd.NA (object); pandas rechaza meter pd.NA en float64 y la
+    # corrida truena (pasa con pocos candidatos: un mes de Servicios, o Módulos
+    # filtrado por un distribuidor chico). Es columna de auditoría: no cambia a
+    # quién se excluye ni llega al reporte de Módulos.
+    df['usuario_id_previo'] = df['_previo_rfc'].astype(object)
     faltan = df['usuario_id_previo'].isna()
     df.loc[faltan, 'usuario_id_previo'] = df.loc[faltan, '_previo_nom']
     df['otros_mismo_nombre'] = df['_otros_mismo_nombre']
@@ -2112,6 +2128,9 @@ def _clasificar_tipo_cliente(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+# ATENCIÓN: función compartida. La usan Clientes Nuevos de Módulos y Clientes Nuevos
+# de Servicios Complementarios (cliente, ramo, giro, ciudad, partner y regional).
+# Un cambio en sus columnas de entrada o salida altera ambos reportes; valida los dos.
 def _enriquecer_info_cliente(
     df_nuevos: pd.DataFrame,
     clientes_stage: pd.DataFrame,
@@ -2649,5 +2668,5 @@ def clientes_nuevos_enriquecido(
     df_clientes_nuevos['semestre']   = (_mes <= 6).map({True: 1, False: 2}).astype('Int64')
 
     df_clientes_nuevos['acceso'] = 'si'
-    
+
     return df_clientes_nuevos
